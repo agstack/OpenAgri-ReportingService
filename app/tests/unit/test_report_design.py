@@ -1,0 +1,172 @@
+import datetime
+import os
+import tempfile
+from unittest import TestCase
+from unittest.mock import patch
+
+from .test_reports_endpoints import REQUIRED_ENV_VARS
+
+UTC = datetime.timezone.utc
+
+
+def _parcel_context():
+    from utils.report_context import ParcelContext
+
+    # No boundary and no point: the reports leave the map out, so nothing is fetched from OpenStreetMap.
+    return ParcelContext(
+        parcel_id="p1", identifier="PU-03 Piana wheat field", area_m2=43179.72, land_use="Arable",
+        farm_name="Tre Terre Farm", place="Manduria, Puglia, Italy", country="Italy", country_code="it",
+        crops=[{"name": "Durum wheat", "cropSpecies": {"name": "Durum wheat", "variety": "Svevo"},
+                "growth_stage": "BBCH 99"}],
+    )
+
+
+def _op(kind: str, start: str, value: float, unit: str, **extra) -> dict:
+    return {"@type": kind, "@id": f"urn:farmcalendar:{kind}:{start}", "title": f"{kind} on {start[:10]}",
+            "hasStartDatetime": start, "hasEndDatetime": start.replace("06:30", "09:30"),
+            "responsibleAgent": "Contractor", "hasAppliedAmount": {"unit": unit, "numericValue": value},
+            "operatedOn": {"@id": "urn:farmcalendar:Parcel:p1"}, **extra}
+
+
+class TestReportFormats(TestCase):
+    """The numbers, dates and units the reports print."""
+
+    def setUp(self):
+        for k, v in REQUIRED_ENV_VARS.items():
+            os.environ[k] = v
+
+    def test_numbers_have_few_decimals(self):
+        from utils.report_style import number
+
+        assert number(12950.4) == "12,950"
+        assert number(377.7) == "377.7"
+        assert number(13.0) == "13"
+        assert number(0.15) == "0.15"
+        assert number(4.0, 2, trim=False) == "4.00"
+        assert number(None) == "—"
+
+    def test_per_hectare_amounts_get_a_field_total(self):
+        from utils.report_style import field_total, unit_text, per_hectare
+
+        assert field_total(3, "l/ha", 4.318) == "13 l"
+        assert field_total(250, "m3/hectare", 4.105) == "1,026 m³"
+        assert field_total(6, "m3", 4.1) is None
+        assert unit_text("m3/hectare") == "m³/ha"
+        assert per_hectare("kg/ha") and not per_hectare("kg")
+
+    def test_registry_texts_are_tidied(self):
+        from utils.report_style import tidy_registry_text
+
+        assert tidy_registry_text("GLYPHOSATE") == "Glyphosate"
+        assert tidy_registry_text("All. 1.2.1.17 - Urea") == "Urea"
+        assert tidy_registry_text("n/d") == ""
+
+    def test_spans_and_local_times(self):
+        from utils.report_style import LocalTime, span
+
+        rome = LocalTime("it", "Italy")
+        start = rome(datetime.datetime(2026, 4, 10, 6, 30, tzinfo=UTC))
+        end = rome(datetime.datetime(2026, 4, 10, 9, 30, tzinfo=UTC))
+        assert span(start, end, with_times=True) == "10 Apr 2026\n08:30–11:30"
+        assert rome.label == "local time in Italy"
+        assert LocalTime(None).label == "UTC"
+        two_days = (datetime.datetime(2025, 12, 2, tzinfo=UTC), datetime.datetime(2025, 12, 3, tzinfo=UTC))
+        assert span(*two_days) == "2–3 Dec 2025"
+
+
+class TestReportLayouts(TestCase):
+    """Every report kind is drawn from sample records, with Farm Calendar and the map services left out."""
+
+    def setUp(self):
+        for k, v in REQUIRED_ENV_VARS.items():
+            os.environ[k] = v
+        from utils import report_context
+
+        patcher = patch.object(report_context.Names, "_record", lambda self, key, ref: {})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _save(self, pdf) -> int:
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "r.pdf")
+            pdf.output(path)
+            with open(path, "rb") as f:
+                assert f.read(5) == b"%PDF-"
+        return pdf.pages_count
+
+    def test_field_notebook(self):
+        from schemas import CropProtectionOperation, FertilizationOperation, IrrigationOperation, QualityCertification
+        from utils import field_notebook_report as fn
+
+        notebook = fn.FieldNotebook(
+            parcel_id="p1",
+            pesticide_ops=[CropProtectionOperation.model_validate(_op("CropProtectionOperation", "2026-04-10T06:30:00Z", 1, "l/ha"))],
+            fertilization_ops=[FertilizationOperation.model_validate(_op("FertilizationOperation", "2026-02-20T06:30:00Z", 200, "kg/ha", hasApplicationMethod="Broadcast"))],
+            irrigation_ops=[IrrigationOperation.model_validate(_op("IrrigationOperation", "2026-05-12T06:30:00Z", 250, "m3/hectare", usesIrrigationSystem="drip"))],
+            season_records={
+                "start": [{"title": "Start", "hasStartDatetime": "2025-11-14T06:30:00Z", "cultivationSeason": "2025-2026"}],
+                "planting": [{"title": "Sowing", "hasStartDatetime": "2025-12-02T06:30:00Z", "plantingFrom": "Seed",
+                              "hasAppliedAmount": {"numericValue": 220, "unit": "kg/ha"}}],
+                "harvest": [{"title": "Harvest", "hasStartDatetime": "2026-06-15T06:30:00Z",
+                             "productionAmount": {"hasValue": 18.57, "unit": "t"}}],
+                "end": [{"title": "End", "hasStartDatetime": "2026-06-30T06:30:00Z"}],
+            },
+            certification=QualityCertification(cert_type="GLOBALG.A.P.", cert_issue_date="2026-03-01"),
+        )
+        pdf = fn.create_field_notebook_pdf(notebook, token="t", parcel=_parcel_context())
+        assert self._save(pdf) >= 2
+
+    def test_irrigation_report_for_one_parcel_and_for_all(self):
+        from schemas import IrrigationOperation
+        from utils import irrig_fert_pest_report as irr
+
+        ops = [IrrigationOperation.model_validate(_op("IrrigationOperation", f"2026-0{m}-12T06:30:00Z", 250 + m, "m3/hectare", usesIrrigationSystem="drip"))
+               for m in (5, 6, 7)]
+        with patch.object(irr, "load_parcel", lambda *a, **k: _parcel_context()):
+            assert self._save(irr.create_pdf_from_operations(ops, "t", parcel_id="p1")) >= 1
+            assert self._save(irr.create_pdf_from_operations(ops[:1], "t", parcel_id="p1", single_record=True)) == 1
+        with patch.object(irr, "load_parcel", lambda *a, **k: None):
+            ops[1].operatedOn = {"@id": "urn:farmcalendar:Parcel:p2"}
+            assert self._save(irr.create_pdf_from_operations(ops, "t")) >= 1
+
+    def test_compost_report(self):
+        from utils import farm_calendar_report as fcr
+
+        data = fcr.FarmCalendarData(
+            activity_type_info=None,
+            observations=[{"@type": "Observation", "title": "Pile temperature", "observedProperty": "Temperature",
+                           "phenomenonTime": f"2026-0{m}-01T09:00:00Z", "hasResult": {"@type": "QuantityValue", "unit": "°C", "hasValue": str(70 - m * 5)}}
+                          for m in (2, 3, 4)],
+            farm_activities=[{"@type": "CompostOperation", "@id": "urn:farmcalendar:CompostOperation:c1",
+                              "title": "Compost pile", "hasStartDatetime": "2026-01-14T06:30:00Z",
+                              "hasEndDatetime": "2026-06-30T06:30:00Z",
+                              "isOperatedOn": {"@id": "urn:farmcalendar:CompostPile:Pile A"}}],
+            materials=[{"@type": "AddRawMaterialOperation", "@id": "urn:farmcalendar:AddRawMaterialOperation:m1",
+                        "title": "Raw materials", "hasStartDatetime": "2026-01-14T06:30:00Z",
+                        "hasCompostMaterial": [{"@type": "CompostMaterial", "typeName": "Olive pomace",
+                                                "quantityValue": {"@type": "QuantityValue", "unit": "t", "numericValue": 8}}]},
+                       {"@type": "CompostTurningOperation", "@id": "urn:farmcalendar:CompostTurningOperation:t1",
+                        "title": "Turning", "hasStartDatetime": "2026-02-02T06:30:00Z"}],
+        )
+        with patch.object(fcr, "load_parcel", lambda *a, **k: _parcel_context()):
+            assert self._save(fcr.create_farm_calendar_pdf(data, "t", "p1")) >= 1
+
+    def test_animal_report_reads_milk_values_sent_as_numbers(self):
+        from schemas.animals import Animal, AnimalActivity
+        from utils import animals_report as anr
+
+        cow = Animal.model_validate({"@id": "urn:farmcalendar:FarmAnimal:a1", "name": "Bella", "sex": 1,
+                                     "species": "Cattle", "breed": "Holstein-Friesian", "status": 1,
+                                     "birthdate": "2024-07-13T00:00:00Z",
+                                     "hasAgriParcel": {"@id": "urn:farmcalendar:Parcel:p1"}})
+        milk = [AnimalActivity.model_validate({
+            "@type": "AnimalLactatingActivity", "@id": f"urn:farmcalendar:AnimalLactatingActivity:m{m}",
+            "is_lactating": True, "title": "Milk record", "hasStartDatetime": f"2026-{m:02d}-05T05:00:00Z",
+            "hasDaysInMilk": "140.00", "hasLactationNumber": "1.00",
+            "hasMilkYield": {"unit": "kg/day", "hasValue": 30.1}, "hasFat": {"unit": "%", "hasValue": 4.0}})
+            for m in (9, 10, 11)]
+        assert milk[0].hasMilkYield.hasValue == 30.1
+        with patch.object(anr, "load_parcel", lambda *a, **k: _parcel_context()):
+            assert self._save(anr.create_pdf_from_animals([cow], "t", {cow.id: milk})) >= 1
+            assert self._save(anr.create_pdf_from_animals([cow, cow.model_copy(update={"id": "urn:x:a2", "name": "Tess"})],
+                                                          "t", {cow.id: milk})) >= 1

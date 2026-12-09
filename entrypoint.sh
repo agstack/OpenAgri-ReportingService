@@ -15,35 +15,16 @@ if [ -z "${REPORTING_POSTGRES_PASSWORD}" ]; then
   exit
 fi
 
-if [ -z "${REPORTING_POSTGRES_HOST}" ]; then
-  echo "Postgres hostname is not set in env"
-  exit
-fi
 
-if [ -z "${REPORTING_POSTGRES_PORT}" ]; then
-  echo "Postgres port is not set in env"
-  exit
-fi
 
-if [ -z "${REPORTING_POSTGRES_DB}" ]; then
-  echo "Postgres database name is not set in env"
-  exit
-fi
-if [ -z "${REPORTING_GATEKEEPER_USERNAME}" ]; then
-  echo "Gatekeeper username is not set in env"
-  exit
-fi
-if [ -z "${REPORTING_GATEKEEPER_PASSWORD}" ]; then
-  echo "Gatekeeper password  is not set in env"
-  exit
-fi
-if [ -z "${REPORTING_BACKEND_CORS_ORIGINS}" ]; then
-  echo "Cors is not set in env"
-  exit
-fi
 
 
 # Before the migrations can take place, we need to build the connection string in the alembic.ini file
+# Defaults as in the service's own settings (app/core/config.py); only user and password must be given.
+: "${REPORTING_POSTGRES_HOST:=reportingdb}"
+: "${REPORTING_POSTGRES_PORT:=5432}"
+: "${REPORTING_POSTGRES_DB:=reporting}"
+
 sed -i -e "s/PGU/${REPORTING_POSTGRES_USER}/g" -e "s/PGP/${REPORTING_POSTGRES_PASSWORD}/g" -e "s/PGH/${REPORTING_POSTGRES_HOST}/g" -e "s/PGO/${REPORTING_POSTGRES_PORT}/g" -e "s/PGD/${REPORTING_POSTGRES_DB}/g" ./alembic.ini
 
 

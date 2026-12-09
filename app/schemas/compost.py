@@ -1,37 +1,44 @@
+"""Farm Calendar's compost operations, their nested records and observations, as the reports read them."""
+
 from pydantic import BaseModel, Field
 from typing import List, Optional
 from datetime import datetime
 
 
 class QuantityValue(BaseModel):
+    """An amount with its unit."""
     type: str = Field(alias="@type")
     unit: str = ""
     numericValue: float = 0.0
 
 class QuantityValueIrrigation(BaseModel):
+    """An amount of water with its unit."""
     unit: str = ""
     numericValue: float = 0.0
 
 class CompostMaterial(BaseModel):
+    """A material added to a compost pile, with its amount."""
     type: str = Field(alias="@type")
     typeName: str = ""
     quantityValue: Optional[QuantityValue] = None
 
 
 class ActivityType(BaseModel):
+    """A Farm Calendar activity type."""
     type: str = Field(alias="@type")
     id: str = Field(alias="@id")
     category: Optional[str] = None
 
 
 class HasResult(BaseModel):
+    """An observation's result: a value with its unit."""
     type: str = Field(alias="@type")
     id: Optional[str] = Field(alias="@id", default=None)
     unit: Optional[str] = None
     hasValue: Optional[str] = None
 
 class CropObservation(BaseModel):
-    """Model for observations"""
+    """Model for observations."""
 
     type: str = Field(alias="@type")
     id: Optional[str] = Field(alias="@id", default=None)
@@ -48,7 +55,7 @@ class CropObservation(BaseModel):
     observedProperty: Optional[str] = None
 
 class Operation(BaseModel):
-    """Model for farm operations"""
+    """Model for farm operations."""
 
     type: str = Field(alias="@type")
     id: str = Field(alias="@id")
@@ -68,6 +75,7 @@ class Operation(BaseModel):
 
 
 class AddRawMaterialOperation(Operation):
+    """Materials added to a compost pile; the same shape also carries turning and watering."""
     usesAgriculturalMachinery: List = []
     hasCompostMaterial: List[CompostMaterial] = []
     hasAppliedAmount: Optional[QuantityValueIrrigation] = None

@@ -1,130 +1,97 @@
-import io
-from typing import List
+"""The charts in the reports: bars per irrigation and lines over time, in the reports' colours."""
 
-import pandas as pd
+import io
+import os
+from typing import Sequence
+
 import matplotlib
-from core.config import settings
-from utils import get_pesticide
 
 matplotlib.use("Agg")
-import matplotlib.pyplot as plt
-import matplotlib.dates as mdates
+import matplotlib.pyplot as plt  # noqa: E402
+from matplotlib import font_manager  # noqa: E402
 
-from schemas import IrrigationOperation, CropProtectionOperation
+from utils.report_style import FONT_DIR, MONTHS, KIND_COLOURS, TEXT, MUTED, DIVIDER  # noqa: E402
 
-
-def get_pest_from_obj(pt: CropProtectionOperation, token: dict | str):
-    pest_name = ""
-    if not settings.REPORTING_USING_GATEKEEPER:
-        return pest_name
-    pest_id = pt.usesPesticide.get("@id", None) if pt.usesPesticide else None
-    if pest_id:
-        pest_id = pest_id.split(":")[3]
-        pest = get_pesticide(pest_id, token)
-        pest_name = pest.get("hasCommercialName") if pest else ""
-    return pest_name
+for _name in ("Lato-Regular.ttf", "Lato-Bold.ttf"):
+    font_manager.fontManager.addfont(os.path.join(FONT_DIR, _name))
 
 
-def pesticides_aggregation(
-    pests: List[CropProtectionOperation], token: dict | str
-) -> pd.DataFrame:
-    data_for_df = []
-    for pt in pests:
-        data_for_df.append(
-            {
-                "Dose": pt.hasAppliedAmount.numericValue if pt.hasAppliedAmount else 0,
-                "Pesticide": get_pest_from_obj(pt, token),
-                "Unit": pt.hasAppliedAmount.unit if pt.hasAppliedAmount else "",
-            }
-        )
-    df = pd.DataFrame(data_for_df)
-    pesticide_sums = df.groupby(["Pesticide", "Unit"])["Dose"].sum().reset_index()
-    return pesticide_sums
+def _rgb(colour):
+    return tuple(c / 255 for c in colour)
 
 
-def prepare_df_for_calculations(
-    irrigation_reports: List[IrrigationOperation],
-) -> pd.DataFrame:
-    data_for_df = []
-    for irrig in irrigation_reports:
-        data_for_df.append(
-            {
-                "Started Date": irrig.hasStartDatetime,
-                "Dose": irrig.hasAppliedAmount.numericValue
-                if irrig.hasAppliedAmount
-                else 0,
-            }
-        )
-    df = pd.DataFrame(data_for_df)
-    return df
+def bar_chart(points: Sequence[tuple], unit: str, kind: str = "irrigation",
+              width_mm: float = 178, height_mm: float = 58) -> io.BytesIO:
+    """A quiet bar chart for a report page, as a PNG.
+
+    One bar per (date, value), the value written above each bar, in the report's font and the colour of its kind
+    of record.
+    """
+    with plt.rc_context({"font.family": "Lato", "font.size": 8, "axes.edgecolor": _rgb(DIVIDER),
+                         "axes.labelcolor": _rgb(MUTED), "xtick.color": _rgb(MUTED), "ytick.color": _rgb(MUTED)}):
+        fig, ax = plt.subplots(figsize=(width_mm / 25.4, height_mm / 25.4), dpi=220)
+        labels = [f"{d.day} {MONTHS[d.month - 1]}" for d, _ in points]
+        values = [v for _, v in points]
+        positions = range(len(points))
+        bars = ax.bar(positions, values, width=0.58, color=_rgb(KIND_COLOURS.get(kind, (43, 100, 168))))
+        top = max(values) if values else 1
+        for bar, value in zip(bars, values):
+            text = f"{value:.0f}" if value >= 10 else f"{value:.1f}"
+            ax.text(bar.get_x() + bar.get_width() / 2, bar.get_height() + top * 0.03, text, ha="center",
+                    va="bottom", fontsize=7.5, fontweight="bold", color=_rgb(TEXT))
+        ax.set_xticks(list(positions))
+        ax.set_xticklabels(labels, fontsize=7.5)
+        if len(points) > 14:
+            for i, tick in enumerate(ax.get_xticklabels()):
+                tick.set_visible(i % max(1, len(points) // 12) == 0)
+        ax.set_ylim(0, top * 1.22 or 1)
+        ax.set_ylabel(unit, fontsize=7.5)
+        ax.yaxis.grid(True, color=_rgb(DIVIDER), linewidth=0.6)
+        ax.set_axisbelow(True)
+        for side in ("top", "right", "left"):
+            ax.spines[side].set_visible(False)
+        ax.tick_params(axis="both", length=0, pad=4)
+        fig.tight_layout(pad=0.4)
+        image = io.BytesIO()
+        fig.savefig(image, format="png", transparent=False, facecolor="white")
+        plt.close(fig)
+    image.seek(0)
+    return image
 
 
-def generate_total_volume_graph(df: pd.DataFrame, parcel_area: int) -> io.BytesIO:
-    df["Started Date"] = pd.to_datetime(df["Started Date"], format="%d/%m/%Y")
-    df["Total Volume"] = df["Dose"] * parcel_area
-    df = df.sort_values(by="Started Date")
-    plt.figure(figsize=(14, 7))
-    plt.plot(df["Started Date"], df["Total Volume"], marker="o", color="#8B8000")
+def line_chart(points: Sequence[tuple], unit: str, kind: str = "compost",
+               width_mm: float = 178, height_mm: float = 52) -> io.BytesIO:
+    """A quiet line chart of measurements over time, (datetime, value) pairs, each point marked. Returns a PNG."""
+    import matplotlib.dates as mdates
+    from matplotlib.ticker import FuncFormatter
 
-    for i, txt in enumerate(df["Total Volume"]):
-        plt.annotate(
-            txt,
-            (df["Started Date"].iloc[i], df["Total Volume"].iloc[i]),
-            textcoords="offset points",
-            xytext=(0, 5),
-            ha="center",
-        )
-
-    plt.title("Total Volume of applied water per irrigation activity", fontsize=16)
-    plt.ylabel("Total Volume (m3)", fontsize=12)
-    plt.xlabel("Date", fontsize=12)
-    plt.grid(True, linestyle="--", alpha=0.6)
-    plt.xticks(rotation=45)
-
-    ax = plt.gca()
-    ax.xaxis.set_major_formatter(mdates.DateFormatter("%d/%m/%Y"))
-
-    plt.tight_layout()
-    image_mem = io.BytesIO()
-    plt.savefig(image_mem, format="png")
-    plt.close()
-    return image_mem
-
-
-def generate_amount_per_hectare(df: pd.DataFrame) -> io.BytesIO:
-    df["Started Date"] = pd.to_datetime(df["Started Date"], format="%d/%m/%Y")
-    plt.figure(figsize=(14, 7))
-    plt.plot(df["Started Date"], df["Dose"], marker="o", color="grey")
-
-    for i, txt in enumerate(df["Dose"]):
-        plt.annotate(
-            txt,
-            (df["Started Date"].iloc[i], df["Dose"].iloc[i]),
-            textcoords="offset points",
-            xytext=(0, 5),
-            ha="center",
-        )
-
-    plt.title("Applied amount of water per hectare", fontsize=16)
-    plt.ylabel("Dose (m3/Ha)", fontsize=12)
-    plt.xlabel("Date", fontsize=12)
-    plt.grid(True, linestyle="--", alpha=0.6)
-    plt.xticks(rotation=45)
-
-    ax = plt.gca()
-    ax.xaxis.set_major_formatter(mdates.DateFormatter("%d/%m/%Y"))
-
-    plt.tight_layout()
-    image_mem = io.BytesIO()
-    plt.savefig(image_mem, format="png")
-    plt.close()
-    return image_mem
-
-
-def generate_aggregation_table_data(df: pd.DataFrame) -> dict:
-    return {
-        "Volume of applied water": [df["Dose"].sum(), df["Total Volume"].sum()],
-        "Average dose": [df["Dose"].mean(), df["Total Volume"].mean()],
-        "Maximum Dose": [df["Dose"].max(), df["Total Volume"].max()],
-        "Minimum Dose": [df["Dose"].min(), df["Total Volume"].min()],
-    }
+    colour = _rgb(KIND_COLOURS.get(kind, (43, 100, 168)))
+    with plt.rc_context({"font.family": "Lato", "font.size": 8, "axes.edgecolor": _rgb(DIVIDER),
+                         "axes.labelcolor": _rgb(MUTED), "xtick.color": _rgb(MUTED), "ytick.color": _rgb(MUTED)}):
+        fig, ax = plt.subplots(figsize=(width_mm / 25.4, height_mm / 25.4), dpi=220)
+        times = [t.replace(tzinfo=None) for t, _ in points]
+        values = [v for _, v in points]
+        ax.plot(times, values, color=colour, linewidth=1.6, marker="o", markersize=4,
+                markerfacecolor="white", markeredgewidth=1.4)
+        spread = max(values) - min(values)
+        for t, v in zip(times, values):
+            ax.annotate(f"{v:.0f}" if abs(v) >= 10 and spread >= 10 else f"{v:.1f}", (t, v), textcoords="offset points",
+                        xytext=(0, 6), ha="center", fontsize=7, fontweight="bold", color=_rgb(TEXT))
+        low, high = min(values), max(values)
+        pad = (high - low) * 0.25 or max(abs(high) * 0.2, 1)
+        ax.set_ylim(low - pad, high + pad * 1.4)
+        ax.set_ylabel(unit, fontsize=7.5)
+        ax.xaxis.set_major_locator(mdates.AutoDateLocator(minticks=3, maxticks=8))
+        ax.xaxis.set_major_formatter(FuncFormatter(
+            lambda x, _: f"{mdates.num2date(x).day} {MONTHS[mdates.num2date(x).month - 1]}"))
+        ax.yaxis.grid(True, color=_rgb(DIVIDER), linewidth=0.6)
+        ax.set_axisbelow(True)
+        for side in ("top", "right", "left"):
+            ax.spines[side].set_visible(False)
+        ax.tick_params(axis="both", length=0, pad=4, labelsize=7.5)
+        fig.tight_layout(pad=0.4)
+        image = io.BytesIO()
+        fig.savefig(image, format="png", facecolor="white")
+        plt.close(fig)
+    image.seek(0)
+    return image
