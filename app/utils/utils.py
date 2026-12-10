@@ -1,19 +1,41 @@
+"""Helpers for the reports: date filters for Farm Calendar, tokens, and the older PDF layout."""
+
 import datetime
 import logging
 import os
 
 import jwt
+import requests
 from fpdf import FPDF
-from pydantic import BaseModel
+from requests import RequestException
 
 from core import settings
 from utils.json_handler import make_get_request
-from geopy.geocoders import Nominatim
 
-logger = logging.Logger("utils")
+logger = logging.getLogger(__name__)
+
+
+def notify_stress_test_callback(pdf_file_name: str):
+    """Notify the configured stress test URL that a report's PDF is ready.
+
+    No-op unless ENABLE_STRESS_TEST_NOTIFICATIONS + STRESS_TEST_CALLBACK_URL
+    are set; failures are logged, never raised, so they can't break report
+    generation itself.
+    """
+    if not (settings.ENABLE_STRESS_TEST_NOTIFICATIONS and settings.STRESS_TEST_CALLBACK_URL):
+        return
+    try:
+        requests.post(
+            settings.STRESS_TEST_CALLBACK_URL,
+            json={"uuid": pdf_file_name.split("/")[-1], "status": "ready"},
+            timeout=5,
+        )
+    except RequestException as e:
+        logger.warning(f"Stress test callback failed: {e}")
 
 
 def add_fonts(pdf):
+    """Adds FreeSerif (regular and bold) to a PDF of the older layout."""
     fonts_folder_path = os.path.join(
         os.path.dirname(os.path.abspath(__file__)), "fonts"
     )
@@ -27,21 +49,30 @@ def add_fonts(pdf):
 
 
 class EX(FPDF):
+    """The older PDF layout, used by the standalone observation report: logo header and EU funding footer."""
     def header(self):
+        """The logo at the top right."""
+        image_path = os.path.join(settings.PROJECT_ROOT, "assets", "logo.png")
         self.image(
-            "https://horizon-openagri.eu/wp-content/uploads/2023/12/Logo-Open-Agri-blue-1024x338.png",
+            image_path,
             w=40.0,
             keep_aspect_ratio=True,
             x=160,
         )
 
     def footer(self):
+        """The EU flag and funding note."""
         self.set_y(-15)
         self.set_font("FreeSerif", "", 7)
-        acknowledgement_text = """
-            \tOpenAgri has received funding from the EU's Horizon Europe research and  innovation programme under Grant Agreement no. 101134083. This output reflects
-            only the author's view and the European Commission cannot be held responsible for any use that may be made of the information contained therein.
-        """
+        acknowledgement_text = (
+            "\n"
+            "            \tOpenAgri has received funding from the EU's Horizon Europe research"
+            " and  innovation programme under Grant Agreement no. 101134083. This output "
+            "reflects\n"
+            "            only the author's view and the European Commission cannot be held "
+            "responsible for any use that may be made of the information contained therein.\n"
+            "        "
+        )
         image_path = os.path.join(settings.PROJECT_ROOT, "assets", "eu.png")
         self.image(image_path, x=self.x, y=self.y, w=20)
         self.set_x(self.get_x()+10)
@@ -49,8 +80,7 @@ class EX(FPDF):
 
 
 def decode_jwt_token(token: str) -> dict:
-    """
-    Decode JWT token
+    """Decode JWT token.
 
     :param token: JWT token (str)
 
@@ -60,123 +90,37 @@ def decode_jwt_token(token: str) -> dict:
     return decoded
 
 
+def farm_calendar_to_date(to_date: datetime.date) -> str:
+    """Farm Calendar's toDate filter for a report that runs up to and including `to_date`.
+
+    Farm Calendar keeps activities that start on or before toDate and reads a bare date as
+    midnight at the start of that day, so "toDate=2026-12-04" would leave out everything later
+    on 4 December. The last moment of the day keeps the whole day without reaching into the
+    next one (activities recorded without a time start at midnight).
+    """
+    return datetime.datetime.combine(to_date, datetime.time.max).isoformat()
+
+
 def decode_dates_filters(
     params: dict, from_date: datetime.date = None, to_date: datetime.date = None
 ):
+    """Add a report's period to Farm Calendar list filters; both dates are included."""
     try:
         if from_date:
             from_date = from_date.strftime("%Y-%m-%d")
             params["fromDate"] = from_date
         if to_date:
-            params["toDate"] = to_date.strftime("%Y-%m-%d")
-    except Exception as e:
+            params["toDate"] = farm_calendar_to_date(to_date)
+    except (AttributeError, TypeError, ValueError) as e:
         logger.info(
             f"Error in parsing date: {e}. Request will be sent without date filters."
         )
 
 
-class FarmInfo(BaseModel):
-    description: str
-    administrator: str
-    vatID: str
-    name: str
-    municipality: str
-    contactPerson: str
-
-
-class ParcelInfo(BaseModel):
-    address: str
-    area: float
-    lat: float | None = 0
-    long: float | None = 0
-
-
-def get_parcel_info(
-    parcel_id: str, token: dict, geolocator: Nominatim, identifier_flag: bool = False
-):
-    farm = FarmInfo(
-        description="",
-        administrator="",
-        vatID="",
-        name="",
-        municipality="",
-        contactPerson="",
-    )
-    parcel_info = ParcelInfo(address="", area=0.0, lat=0.0, long=0.0)
-    identifier = ""
-    if not settings.REPORTING_USING_GATEKEEPER:
-        if identifier_flag:
-            return parcel_info, farm, identifier
-        else:
-            return parcel_info, farm
-    farm_parcel_info = make_get_request(
-        url=f'{settings.REPORTING_FARMCALENDAR_BASE_URL}{settings.REPORTING_FARMCALENDAR_URLS["parcel"]}{parcel_id}/',
-        token=token,
-        params={"format": "json"},
-    )
-
-    if not farm_parcel_info:
-        if identifier_flag:
-            return parcel_info, farm, identifier
-        else:
-            return parcel_info, farm
-
-    location = farm_parcel_info.get("location")
-    parcel_info.area = farm_parcel_info.get("area", 0.0)
-    farm_id = farm_parcel_info.get("farm").get("@id", None)
-
-    if farm_id:
-        farm_id = farm_id.split(":")[-1]
-    if farm_id:
-        farm_info = make_get_request(
-            url=f'{settings.REPORTING_FARMCALENDAR_BASE_URL}{settings.REPORTING_FARMCALENDAR_URLS["farm"]}{farm_id}/',
-            token=token,
-            params={"format": "json"},
-        )
-
-        contact = farm_info.get("contactPerson") or {}
-        farm = FarmInfo(
-            description=farm_info.get("description") or "",
-            administrator=farm_info.get("administrator") or "",
-            vatID=farm_info.get("vatID") or "",
-            name=farm_info.get("name") or "",
-            municipality=(farm_info.get("address") or {}).get("municipality") or "",
-            contactPerson=f"{contact.get('firstname', '')} {contact.get('lastname', '')}",
-        )
-
-    try:
-        identifier = farm_parcel_info.get("identifier") or ""
-        if location:
-            lat = location.get('lat')
-            long = location.get('long')
-            coordinates = f"{lat}, {long}"
-            parcel_info.lat = lat
-            parcel_info.long = long
-            l_info = geolocator.reverse(coordinates)
-            address_details = l_info.raw.get("address", {})
-            city = address_details.get("city") or ""
-            country = address_details.get("country") or ""
-            postcode = address_details.get("postcode") or ""
-            address = f"Country: {country} | City: {city} | Postcode: {postcode}"
-            parcel_info.address = address
-    except Exception as e:
-        logger.error("Error with geolocator", e)
-        if identifier_flag:
-            return parcel_info, farm, identifier
-        return parcel_info, farm
-
-    if identifier_flag:
-        return parcel_info, farm, identifier
-    return parcel_info, farm
-
-
 def get_farm_operation_data(
     id: str, token: dict[str, str], params: dict, observations: list, materials: list
 ):
-    """
-    Fetches observations and material-related data for a farm operation.
-
-    """
+    """Fetches observations and material-related data for a farm operation."""
     base_url = settings.REPORTING_FARMCALENDAR_BASE_URL
     urls = settings.REPORTING_FARMCALENDAR_URLS
 
@@ -203,82 +147,3 @@ def get_farm_operation_data(
     compost_turning_ops = make_get_request(url=turn_url, token=token, params=params)
     if compost_turning_ops:
         materials.extend(compost_turning_ops)
-
-
-def get_pesticide(id: str, token: dict[str, str]):
-    """
-    Fetches pesticide for Crop Operation
-
-    """
-    base_url = settings.REPORTING_FARMCALENDAR_BASE_URL
-    urls = settings.REPORTING_FARMCALENDAR_URLS
-
-    pest_url = f'{base_url}{urls["pest"]}{id}/'
-    pest = make_get_request(url=pest_url, token=token, params={"format": "json"})
-    return pest
-
-
-def display_pdf_parcel_details(pdf: FPDF, parcel_id: str, geolocator: Nominatim, token: str | dict) -> ParcelInfo:
-    parcel_data, farm, identifier = get_parcel_info(
-        parcel_id, token, geolocator, identifier_flag=True
-    )
-    address = parcel_data.address
-
-    pdf.set_font("FreeSerif", "B", 10)
-    pdf.cell(40, 8, "Parcel Location:")
-    pdf.set_font("FreeSerif", "", 10)
-    pdf.multi_cell(0, 8, address, ln=True, fill=True)
-
-    pdf.set_font("FreeSerif", "B", 10)
-    pdf.cell(40, 8, "Parcel Identifier:")
-    pdf.set_font("FreeSerif", "", 10)
-    pdf.multi_cell(0, 8, identifier, ln=True, fill=True)
-
-    pdf.set_font("FreeSerif", "B", 10)
-    pdf.cell(
-        40,
-        8,
-        "Farm Location:",
-    )
-    pdf.set_font("FreeSerif", "", 10)
-    farm_local = f"Name: {farm.name} | Municipality: {farm.municipality}"
-    pdf.multi_cell(0, 8, farm_local, ln=True, fill=True)
-
-    pdf.set_font("FreeSerif", "B", 10)
-    pdf.cell(
-        40,
-        8,
-        "Administrator:",
-    )
-    pdf.set_font("FreeSerif", "", 10)
-    pdf.multi_cell(0, 8, farm.administrator, ln=True, fill=True)
-
-    pdf.set_font("FreeSerif", "B", 10)
-    pdf.cell(
-        40,
-        8,
-        "Contact Person:",
-    )
-    pdf.set_font("FreeSerif", "", 10)
-    pdf.multi_cell(0, 8, farm.contactPerson, ln=True, fill=True)
-
-    pdf.set_font("FreeSerif", "B", 10)
-    pdf.cell(
-        40,
-        8,
-        "Farm vat:",
-    )
-    pdf.set_font("FreeSerif", "", 10)
-    pdf.multi_cell(0, 8, farm.vatID, ln=True, fill=True)
-
-    pdf.set_font("FreeSerif", "B", 10)
-    pdf.cell(
-        40,
-        8,
-        "Farm Description:",
-    )
-    pdf.set_font("FreeSerif", "", 10)
-    pdf.multi_cell(0, 8, farm.description, fill=True)
-    return parcel_data
-
-

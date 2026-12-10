@@ -100,10 +100,11 @@ class TestReportAPI(TestCase):
         mock_bg_task = self.patch(report, "process_irrigation_fertilization_data")
         params = {
             "token": TestReportAPI.CORRECT_TOKEN,
-            "irrigation_id": "test_irrigation_id",
+            # Farm Calendar ids are UUIDs; anything else is refused before the report is queued.
+            "irrigation_id": "0b6f3a3e-2a4c-4f7e-9b1a-0d5c1b9e7f10",
             "from_date": "2023-01-01",
             "to_date": "2023-01-31",
-            "parcel_id": "test_parcel_id"
+            "parcel_id": "3fa85f64-5717-4562-b3fc-2c963f66afa6"
         }
 
         response = self.client.post(
@@ -143,3 +144,129 @@ class TestReportAPI(TestCase):
 
         _, kwargs = mock_bg_task.call_args
         assert kwargs['data'] == file_content
+
+    # --- Input checks before a report is queued ---
+
+    PARCEL_ID = "3fa85f64-5717-4562-b3fc-2c963f66afa6"
+    OPERATION_ID = "0b6f3a3e-2a4c-4f7e-9b1a-0d5c1b9e7f10"
+
+    def test_generate_irrigation_report_rejects_from_after_to(self):
+        from api.api_v1.endpoints import report
+        mock_bg_task = self.patch(report, "process_irrigation_fertilization_data")
+
+        response = self.client.post(
+            f"{TestReportAPI.BASE_URL}/irrigation-report/",
+            headers={"X-Token": "OK"},
+            params={"token": TestReportAPI.CORRECT_TOKEN, "from_date": "2026-12-05", "to_date": "2026-12-04"},
+        )
+
+        assert response.status_code == 422
+        assert "from_date (2026-12-05) must be on or before to_date (2026-12-04)" in response.json()["detail"]
+        mock_bg_task.assert_not_called()
+
+    def test_generate_irrigation_report_accepts_one_day(self):
+        from api.api_v1.endpoints import report
+        mock_bg_task = self.patch(report, "process_irrigation_fertilization_data")
+
+        response = self.client.post(
+            f"{TestReportAPI.BASE_URL}/irrigation-report/",
+            headers={"X-Token": "OK"},
+            params={"token": TestReportAPI.CORRECT_TOKEN, "from_date": "2026-12-04", "to_date": "2026-12-04",
+                    "parcel_id": TestReportAPI.PARCEL_ID},
+        )
+
+        assert response.status_code == 200
+        mock_bg_task.assert_called_once()
+
+    def test_generate_reports_reject_malformed_ids(self):
+        from api.api_v1.endpoints import report
+        self.patch(report, "process_irrigation_fertilization_data")
+        self.patch(report, "process_farm_calendar_data")
+        self.patch(report, "process_animal_data")
+        self.patch(report, "process_field_notebook_data")
+        cases = [
+            ("irrigation-report", "irrigation_id"),
+            ("irrigation-report", "parcel_id"),
+            ("fertilization-report", "fertilization_id"),
+            ("pesticides-report", "pesticide_id"),
+            ("compost-report", "operation_id"),
+            ("animal-report", "farm_animal_id"),
+            ("animal-report", "parcel_id"),
+            ("field-notebook", "parcel_id"),
+        ]
+        for path, name in cases:
+            response = self.client.post(
+                f"{TestReportAPI.BASE_URL}/{path}/",
+                headers={"X-Token": "OK"},
+                params={"token": TestReportAPI.CORRECT_TOKEN, name: "../../Farm"},
+            )
+            assert response.status_code == 422, (path, name, response.status_code)
+            assert f"{name} is not a valid Farm Calendar id" in response.json()["detail"], (path, name)
+
+    def test_generate_animal_report_filters_by_parcel_and_dates(self):
+        from api.api_v1.endpoints import report
+        mock_bg_task = self.patch(report, "process_animal_data")
+
+        response = self.client.post(
+            f"{TestReportAPI.BASE_URL}/animal-report/",
+            headers={"X-Token": "OK"},
+            params={"token": TestReportAPI.CORRECT_TOKEN, "parcel_id": TestReportAPI.PARCEL_ID,
+                    "from_date": "2026-11-01", "to_date": "2026-12-04"},
+        )
+
+        assert response.status_code == 200
+        _, kwargs = mock_bg_task.call_args
+        assert kwargs["params"] == {"parcel": TestReportAPI.PARCEL_ID}
+        assert str(kwargs["from_date"]) == "2026-11-01"
+        assert str(kwargs["to_date"]) == "2026-12-04"
+        assert kwargs["farm_animal_id"] is None
+
+    # --- Failures made in the background are reported on GET ---
+
+    def _use_temp_pdf_directory(self):
+        import tempfile
+        from core import settings
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.patch(settings, "PDF_DIRECTORY", f"{tmp.name}/")
+        return tmp.name
+
+    def _generate_and_fetch(self, failing_task):
+        from api.api_v1.endpoints import report
+        self.patch(report, "process_irrigation_fertilization_data", failing_task)
+        response = self.client.post(
+            f"{TestReportAPI.BASE_URL}/irrigation-report/",
+            headers={"X-Token": "OK"},
+            params={"token": TestReportAPI.CORRECT_TOKEN, "irrigation_id": TestReportAPI.OPERATION_ID},
+        )
+        assert response.status_code == 200
+        return self.client.get(
+            f"{TestReportAPI.BASE_URL}/{response.json()['uuid']}/",
+            headers={"X-Token": "OK"},
+            params={"token": TestReportAPI.CORRECT_TOKEN},
+        )
+
+    def test_get_report_returns_reason_of_failure(self):
+        self._use_temp_pdf_directory()
+        reason = f"Couldn't read irrigation operation {TestReportAPI.OPERATION_ID} from Farm Calendar; it may have been deleted."
+
+        response = self._generate_and_fetch(MagicMock(side_effect=HTTPException(status_code=422, detail=reason)))
+
+        assert response.status_code == 422
+        assert response.json()["detail"] == reason
+
+    def test_get_report_hides_unexpected_errors(self):
+        self._use_temp_pdf_directory()
+
+        response = self._generate_and_fetch(MagicMock(side_effect=ValueError("secret internals")))
+
+        assert response.status_code == 500
+        assert "secret internals" not in response.json()["detail"]
+        assert "unexpected error" in response.json()["detail"]
+
+    def test_get_report_still_in_progress_without_failure(self):
+        self._use_temp_pdf_directory()
+
+        response = self._generate_and_fetch(MagicMock())
+
+        assert response.status_code == 202

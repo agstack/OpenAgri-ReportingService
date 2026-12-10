@@ -1,3 +1,5 @@
+"""The base class of the database models."""
+
 from typing import Any
 
 from sqlalchemy import inspect
@@ -6,12 +8,13 @@ from sqlalchemy.orm import DeclarativeBase
 
 
 class Base(DeclarativeBase):
+    """Base class of the models."""
     id: Any
     __name__: str
 
     @declared_attr
     def __tablename__(cls) -> str:
-        """Generate __tablename__ automatically"""
+        """Generate __tablename__ automatically."""
         return cls.__name__.lower()
 
     def _asdict(self):

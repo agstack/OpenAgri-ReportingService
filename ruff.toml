@@ -1,0 +1,22 @@
+# Code checks for the Reporting service, run on every push by .github/workflows/tests.yml.
+# Check locally with: ruff check .
+target-version = "py312"
+extend-exclude = ["alembic/versions"]
+
+[lint]
+# Ruff's default rule set (syntax errors, undefined or unused names and similar mistakes), plus: whitespace, lines
+# of at most 120 characters, a time limit on every outgoing request, and errors passed on with their cause.
+select = ["E4", "E5", "E7", "E9", "F", "W", "S113", "B904"]
+
+[lint.pycodestyle]
+# The formatters (black and ruff format, see .pre-commit-config.yaml) keep to 88 characters where they can.
+max-line-length = 120
+
+[lint.per-file-ignores]
+# Package files gather and re-export the names of their modules.
+"__init__.py" = ["F401", "F403"]
+# The schemas and report modules read many Farm Calendar record types by name.
+"app/schemas/*.py" = ["F403", "F405"]
+"app/utils/*_report.py" = ["F403", "F405"]
+# Test records are long; the tests aren't held to the line length.
+"app/tests/*" = ["E501"]

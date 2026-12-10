@@ -1,28 +1,30 @@
-fastapi==0.111.0
+fastapi==0.165.2
+uvicorn[standard]==0.55.0 # ASGI server; FastAPI no longer installs it itself
+email-validator==2.4.0 # E-mail fields; FastAPI no longer installs it itself
 alembic==1.13.1 # DB migrations
-requests==2.32.3
+requests==2.34.2
 psycopg2==2.9.9 # PSQL driver
 password-validator==1.0 # Enforceable rules for passwords
 pydantic-settings==2.2.1 # Pydantic settings options [donated to the python-org, not part of the main package anymore]
 passlib==1.7.4 # For password managment
-PyJWT==2.8.0 # Instead of jose (has a CVE)
+PyJWT==2.15.1 # Instead of jose (has a CVE)
 argon2_cffi==23.1.0 # Backend for Argon encryption
-python-multipart==0.0.9 # For uploading files (.csv, .xlss ...)
+python-multipart==0.0.34 # For uploading files (.csv, .xlss ...)
 SQLAlchemy==2.0.31
-pydantic==2.8.2
-starlette==0.37.2
-geopy==2.4.1
-fpdf2==2.7.9
+pydantic==2.13.5
+starlette==1.10.0
+geopy==2.5.0
+fpdf2==2.8.8
 PyLD==2.0.4
-geopandas==1.1.1
-pytest==8.3.3
+geopandas==1.1.2
+shapely==2.1.2
+Pillow==13.0.0
+pytest==9.2.0
 pytest-dotenv==0.5.2
 pytest-order==1.3.0
 matplotlib==3.10.7
+tzdata==2025.2 # Time zones for local times in reports, also where the system has none
 
 httpx==0.27.2
 
-black==24.10.0 # Python formatter
-ruff==0.8.1
-pre-commit==4.0.1
 

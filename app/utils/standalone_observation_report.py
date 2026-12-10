@@ -1,5 +1,6 @@
+"""The standalone observation report: observations uploaded as JSON-LD, with the parcel and farm typed in."""
+
 import datetime
-import io
 import json
 import logging
 import os
@@ -10,8 +11,8 @@ from fpdf.enums import VAlign
 
 from core import settings
 from schemas import CropObservation, ManualFarmInfo, ManualParcelInfo
-from utils import EX, add_fonts
-from utils.satellite_image_get import SatelliteImageException, fetch_wms_image
+from utils import EX, add_fonts, notify_stress_test_callback
+from utils.parcel_image import render_parcel_point_image
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -26,11 +27,11 @@ def _parse_observations(raw) -> List[CropObservation]:
     try:
         return [CropObservation.model_validate(item) for item in raw]
     except Exception as e:
-        logger.error(f"Error parsing standalone observations: {e}")
+        logger.exception("Error parsing standalone observations")
         raise HTTPException(
             status_code=400,
             detail=f"Reporting service failed during observation validation. {e}",
-        )
+        ) from e
 
 
 def _render_farm_details(
@@ -72,15 +73,7 @@ def _render_farm_details(
         pdf.multi_cell(0, 8, value or "", ln=True, fill=True)
 
     if parcel.lat is not None and parcel.lng is not None:
-        try:
-            image_bytes = fetch_wms_image(parcel.lat, parcel.lng)
-            image_file = io.BytesIO(image_bytes)
-            pdf.ln(2)
-            x_start = (pdf.w - 100) / 2
-            pdf.set_x(x_start)
-            pdf.image(image_file, type="png", w=100)
-        except SatelliteImageException:
-            logger.info("Satellite image issue happened, continue without image.")
+        render_parcel_point_image(pdf, parcel.lat, parcel.lng)
 
 
 def _render_observation_table(pdf: EX, observations: List[CropObservation]):
@@ -138,6 +131,7 @@ def create_standalone_observation_pdf(
     from_date: Optional[datetime.date],
     to_date: Optional[datetime.date],
 ) -> EX:
+    """The observation report: farm and parcel details, the parcel's map and the observations."""
     pdf = EX()
     add_fonts(pdf)
     pdf.set_auto_page_break(auto=True, margin=15)
@@ -178,6 +172,7 @@ def process_standalone_observation_data(
     from_date: Optional[datetime.date] = None,
     to_date: Optional[datetime.date] = None,
 ) -> None:
+    """Reads the uploaded observations, makes the report and saves it as <pdf_file_name>.pdf."""
     try:
         if not data:
             raise HTTPException(
@@ -191,7 +186,7 @@ def process_standalone_observation_data(
             raise HTTPException(
                 status_code=400,
                 detail=f"Invalid JSON payload for observations: {e}",
-            )
+            ) from e
 
         observations = _parse_observations(payload)
 
@@ -206,10 +201,11 @@ def process_standalone_observation_data(
         pdf_dir = f"{settings.PDF_DIRECTORY}{pdf_file_name}"
         os.makedirs(os.path.dirname(f"{pdf_dir}.pdf"), exist_ok=True)
         pdf.output(f"{pdf_dir}.pdf")
+        notify_stress_test_callback(pdf_file_name)
     except HTTPException:
         raise
     except Exception as e:
         raise HTTPException(
             status_code=400,
             detail=f"Error processing standalone observation data: {str(e)}",
-        )
+        ) from e

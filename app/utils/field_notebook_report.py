@@ -1,29 +1,38 @@
+"""The field notebook: everything recorded for a parcel in one document, for a farm's records and audits."""
+
 import datetime
-import io
 import logging
 import os
+from dataclasses import dataclass, field
+from typing import Optional
 
 from fastapi import HTTPException
-from geopy.geocoders import Nominatim
 
 from core import settings
-from schemas import IrrigationOperation, FertilizationOperation, CropProtectionOperation
+from schemas import IrrigationOperation, FertilizationOperation, CropProtectionOperation, QualityCertification
 from schemas.compost import CropObservation
-from utils import (
-    EX,
-    add_fonts,
-    decode_dates_filters,
-    display_pdf_parcel_details,
-    FarmInfo,
-)
-from utils.generate_aggregation_data import get_pest_from_obj
+from utils import decode_dates_filters, notify_stress_test_callback
 from utils.json_handler import make_get_request
-from utils.satellite_image_get import fetch_wms_image, SatelliteImageException
+from utils.report_context import (
+    Names, ParcelContext, farm_and_parcel, fc_list, geolocator, irrigation_system_text, load_parcel,
+)
+from utils.report_style import (
+    DASH, MONTHS, LocalTime, ReportPDF, day, amount, as_datetime, day_long, field_total, hectares_text, number,
+    period_text, plain, span, unit_text,
+)
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-geolocator = Nominatim(user_agent="reporting_open_agri_app", timeout=5)
+
+# Farm Calendar's crop season records (activity types 15-18). An older Farm Calendar without them gives
+# empty lists, and the notebook simply has no crop season section then.
+SEASON_LISTS = (
+    ("start_cultivation", "start"),
+    ("crop_planting", "planting"),
+    ("crop_harvest", "harvest"),
+    ("end_cultivation", "end"),
+)
 
 
 def _fetch_list(url_key: str, token: str, params: dict) -> list:
@@ -44,407 +53,449 @@ def _base_params(parcel_id: str, from_date, to_date) -> dict:
     return params
 
 
-def _fetch_crops_for_parcel(parcel_id: str, token: str) -> list:
-    """Fetch all crops linked via hasAgriCrop on the parcel. Returns [] on any failure."""
-    if not parcel_id:
-        return []
-    parcel_data = make_get_request(
-        url=f'{settings.REPORTING_FARMCALENDAR_BASE_URL}{settings.REPORTING_FARMCALENDAR_URLS["parcel"]}{parcel_id}/',
-        token=token,
-        params={"format": "json"},
-    )
-    if not parcel_data or not isinstance(parcel_data, dict):
-        return []
-    has_agri_crop = parcel_data.get("hasAgriCrop") or []
-    if not has_agri_crop:
-        return []
-    crops = []
-    for crop_ref in has_agri_crop:
-        crop_id_full = (crop_ref or {}).get("@id", "")
-        if not crop_id_full:
-            continue
-        crop_uuid = crop_id_full.split(":")[-1]
-        if not crop_uuid:
-            continue
-        crop_data = make_get_request(
-            url=f'{settings.REPORTING_FARMCALENDAR_BASE_URL}{settings.REPORTING_FARMCALENDAR_URLS["crops"]}{crop_uuid}/',
-            token=token,
-            params={"format": "json"},
-        )
-        if crop_data and isinstance(crop_data, dict):
-            crops.append(crop_data)
-    return crops
+def _number(value) -> float | None:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
 
 
-def _fetch_forecasting(token: str, parcel_id: str) -> list:
-    """Fetch pest-risk forecasting data. Returns [] when not configured or unavailable."""
-    if not settings.REPORTING_FORECASTING_BASE_URL:
-        return []
-    params = {"format": "json"}
-    if parcel_id:
-        params["parcel"] = parcel_id
-    pest_risk_path = settings.REPORTING_FORECASTING_URLS.get("pest_risk", "/PestRisk/")
-    result = make_get_request(
-        url=f"{settings.REPORTING_FORECASTING_BASE_URL}{pest_risk_path}",
-        token=token,
-        params=params,
-    )
-    return result if isinstance(result, list) else []
+def _season_entries(season_records: dict | None, clock: LocalTime) -> list[dict]:
+    entries = []
+    for kind, records in (season_records or {}).items():
+        for r in records or []:
+            if not isinstance(r, dict):
+                continue
+            entries.append({
+                "kind": kind,
+                "start": clock(as_datetime(r.get("hasStartDatetime"))),
+                "end": clock(as_datetime(r.get("hasEndDatetime"))),
+                "title": r.get("title") or "",
+                "details": r.get("details") or "",
+                "by": r.get("responsibleAgent") or "",
+                "crop": r.get("hasAgriCrop"),
+                "area_m2": _number(r.get("hasArea")),
+                "applied": r.get("hasAppliedAmount") or None,
+                "produced": r.get("productionAmount") or None,
+                "planting_from": r.get("plantingFrom") or "",
+                "season": r.get("cultivationSeason") or "",
+            })
+    entries.sort(key=lambda e: e["start"] or datetime.datetime.min.replace(tzinfo=datetime.timezone.utc))
+    return entries
 
 
-def _section_header(pdf: EX, number: str, title: str) -> None:
-    pdf.ln(4)
-    y = pdf.get_y()
-    pdf.set_fill_color(240, 240, 240)
-    pdf.line(pdf.l_margin, y, pdf.w - pdf.r_margin, y)
-    pdf.set_font("FreeSerif", "B", 13)
-    pdf.set_x(pdf.l_margin + 2)
-    pdf.cell(0, 10, f"{number}. {title}", ln=True)
-    pdf.ln(2)
+def _date_or_text(value):
+    """A date typed as 2026-03-01 is shown as 1 Mar 2026; anything else as typed."""
+    if not value:
+        return value
+    try:
+        return day(datetime.date.fromisoformat(str(value).strip()[:10]))
+    except ValueError:
+        return plain(value)
 
 
-def _kv(pdf: EX, label: str, value: str) -> None:
-    pdf.set_font("FreeSerif", "B", 10)
-    pdf.cell(52, 7, label)
-    pdf.set_font("FreeSerif", "", 10)
-    pdf.multi_cell(0, 7, value or "\u2014", ln=True)
+def _from_seed(entry: dict) -> bool:
+    return (entry.get("planting_from") or "seed").strip().lower() in ("seed", "seeds", "sowing")
 
 
-def _no_data(pdf: EX, msg: str) -> None:
-    pdf.set_font("FreeSerif", "", 10)
-    pdf.cell(0, 8, msg, ln=True)
+def _when_cell(start, end, now, with_times=True) -> str:
+    text = span(start, end, with_times=with_times)
+    if start and start > now:
+        text += "\nPlanned"
+    return text
 
 
-def _render_crops_section(pdf: EX, crops: list) -> None:
-    pdf.ln(3)
-    pdf.set_font("FreeSerif", "B", 11)
-    pdf.cell(0, 8, "Crops", ln=True)
-    pdf.ln(1)
-    if not crops:
-        _no_data(pdf, "No crops associated with this parcel.")
+def _table_section(pdf: ReportPDF, title: str, kind: str, count_text: str, headings: list, rows: list,
+                   widths, aligns, empty_text: str, note: str | None = None) -> None:
+    """A section title, then its table (kept with the title when short) or a box saying there is nothing."""
+    pdf.section(title, kind, count_text if rows else "", needs=pdf.needs_for(rows, widths))
+    if not rows:
+        pdf.nothing(empty_text)
         return
-    pdf.set_font("FreeSerif", "B", 10)
-    with pdf.table(text_align="CENTER") as table:
-        row = table.row()
-        row.cell("Name")
-        row.cell("Description")
-        row.cell("Status")
-        row.cell("Growth Stage")
-        row.cell("Species")
-        row.cell("Variety")
-        pdf.set_font("FreeSerif", "", 9)
-        for crop in crops:
-            crop_species = crop.get("cropSpecies") or {}
-            row = table.row()
-            row.cell(crop.get("name") or "\u2014")
-            row.cell(crop.get("description") or "\u2014")
-            row.cell(str(crop["status"]) if crop.get("status") is not None else "\u2014")
-            row.cell(crop.get("growth_stage") or "\u2014")
-            row.cell(crop_species.get("name") or "\u2014")
-            row.cell(crop_species.get("variety") or "\u2014")
+    pdf.data_table(headings, rows, widths, aligns)
+    if note:
+        pdf.note(note)
+
+
+def _season_amount(e: dict, area_ha: float) -> str:
+    """What a season record says was applied (with the field's total) or produced (with the yield per hectare)."""
+    quantity = DASH
+    if e["applied"]:
+        value, unit = e["applied"].get("numericValue"), e["applied"].get("unit")
+        quantity = f"**{amount(value, unit)}**"
+        total = field_total(value, unit, area_ha)
+        if total:
+            quantity += f"\n{total} in all"
+    elif e["produced"]:
+        value, unit = e["produced"].get("hasValue", e["produced"].get("numericValue")), e["produced"].get("unit")
+        quantity = f"**{amount(value, unit)}**"
+        if area_ha and _number(value) is not None and unit and "/" not in unit:
+            quantity += f"\n{number(_number(value) / area_ha)} {unit_text(unit)}/ha"
+    return quantity
+
+
+def _season_row(e: dict, ha: float, names: Names, several_crops: bool, now) -> list[str]:
+    what = {"start": "Start of cultivation", "end": "End of cultivation", "harvest": "Harvest"}.get(e["kind"])
+    if e["kind"] == "planting":
+        source = f" ({e['planting_from'].lower()})" if e["planting_from"] else ""
+        what = "Sowing" if _from_seed(e) else "Planting" + source
+    lines = [f"**{what}**"]
+    title = plain(e["title"])
+    if title and not title.lower().startswith(what.lower().split(" (")[0]):
+        lines.append(title)
+    if e["season"]:
+        lines.append(f"Season {e['season'].replace('-', chr(0x2013))}")
+    if several_crops and e["crop"]:
+        crop = names.crop(e["crop"])
+        if crop:
+            lines.append(crop)
+    if e["details"]:
+        lines.append(plain(e["details"]))
+    area_ha = (e["area_m2"] or 0) / 10000 or ha
+    return [_when_cell(e["start"], e["end"], now, with_times=False), "\n".join(lines), _season_amount(e, area_ha),
+            plain(e["by"]) or DASH]
+
+
+# The kinds of record a notebook can list, as the field-notebook endpoint names them.
+SECTIONS = frozenset({"irrigation", "fertilization", "pesticides", "observations"})
+
+
+@dataclass
+class FieldNotebook:
+    """Everything a field notebook lists, gathered from Farm Calendar before it is drawn."""
+
+    parcel_id: Optional[str] = None
+    from_date: Optional[datetime.date] = None
+    to_date: Optional[datetime.date] = None
+    irrigation_ops: list = field(default_factory=list)
+    fertilization_ops: list = field(default_factory=list)
+    pesticide_ops: list = field(default_factory=list)
+    observations: list = field(default_factory=list)
+    season_records: Optional[dict] = None
+    crops: Optional[list] = None
+    certification: Optional[QualityCertification] = None
+    sections: frozenset = SECTIONS
+
+
+@dataclass
+class _NotebookContext:
+    """What every part of the notebook needs: the parcel, its clock and area, and the records in time order."""
+
+    ctx: Optional[ParcelContext]
+    clock: LocalTime
+    ha: float
+    names: Names
+    now: datetime.datetime
+    season: list
+    pesticide_ops: list
+    fertilization_ops: list
+    irrigation_ops: list
+    observations: list
+    sections: frozenset
+
+    def start_of(self, op):
+        """When an operation started, in local time; None when it has no start."""
+        return self.clock(op.hasStartDatetime) if op.hasStartDatetime else None
+
+    def obs_time(self, o):
+        """When an observation was made, in local time."""
+        return self.clock(o.hasStartDatetime or o.phenomenonTime)
+
+
+def _in_time_order(book: FieldNotebook, clock: LocalTime) -> tuple:
+    """The crop protection, fertilisation, irrigation and observation records, each in time order.
+
+    A section left out of the notebook gives none.
+    """
+
+    def start_of(op):
+        return clock(op.hasStartDatetime) if op.hasStartDatetime else None
+
+    def obs_time(o):
+        return clock(o.hasStartDatetime or o.phenomenonTime)
+
+    def wanted(section, items, key):
+        if section not in book.sections:
+            return []
+        return sorted(items or [], key=lambda x: key(x) or datetime.datetime.min.replace(tzinfo=datetime.timezone.utc))
+
+    return (wanted("pesticides", book.pesticide_ops, start_of),
+            wanted("fertilization", book.fertilization_ops, start_of),
+            wanted("irrigation", book.irrigation_ops, start_of),
+            wanted("observations", book.observations, obs_time))
+
+
+def _notebook_context(book: FieldNotebook, token: str, parcel: Optional[ParcelContext]) -> _NotebookContext:
+    ctx = parcel or (load_parcel(book.parcel_id, token, geolocator) if book.parcel_id else None)
+    if ctx and not ctx.crops and book.crops:
+        ctx.crops = book.crops
+    clock = ctx.clock if ctx else LocalTime()
+    pesticide_ops, fertilization_ops, irrigation_ops, observations = _in_time_order(book, clock)
+    return _NotebookContext(
+        ctx=ctx, clock=clock, ha=ctx.hectares if ctx else 0.0, names=Names(token),
+        now=datetime.datetime.now(datetime.timezone.utc), season=_season_entries(book.season_records, clock),
+        pesticide_ops=pesticide_ops, fertilization_ops=fertilization_ops, irrigation_ops=irrigation_ops,
+        observations=observations, sections=book.sections,
+    )
+
+
+def _title(pdf: ReportPDF, n: _NotebookContext, book: FieldNotebook) -> None:
+    starts = [e["start"] for e in n.season if e["start"]]
+    starts += [n.start_of(o) for o in n.pesticide_ops + n.fertilization_ops + n.irrigation_ops if o.hasStartDatetime]
+    starts += [n.obs_time(o) for o in n.observations if n.obs_time(o)]
+    period = period_text(book.from_date, book.to_date, today=n.clock.today())
+    if starts and not book.from_date:
+        period += f" (the first is from {day_long(min(starts))})"
+    pdf.title_block(n.ctx.title if n.ctx else "All parcels", n.ctx.subtitle if n.ctx else "",
+                    [f"{period}. Times are {n.clock.label}."])
+
+
+def _crop_tile(ctx: ParcelContext) -> tuple:
+    first = ctx.crops[0]
+    species = first.get("cropSpecies") or {}
+    variety = species.get("variety")
+    sub = f"Variety {variety}" if variety else ""
+    if len(ctx.crops) > 1:
+        sub = f"and {len(ctx.crops) - 1} more"
+    return ("Crop", first.get("name") or species.get("name") or DASH, sub)
+
+
+def _sowing_tile(done_plantings: list) -> tuple:
+    if not done_plantings:
+        return ("Sown", "Not recorded", "")
+    p = done_plantings[-1]
+    rate = amount(p["applied"].get("numericValue"), p["applied"].get("unit")) if p["applied"] else ""
+    label = "Sown" if _from_seed(p) else "Planted"
+    return (label, span(p["start"], p["end"]), rate)
+
+
+def _harvest_tile(done_harvests: list, ha: float, pesticide_ops: list) -> tuple:
+    """What was harvested; without a harvest, how many crop protection treatments there were."""
+    if not done_harvests:
+        return ("Treatments", str(len(pesticide_ops)), "crop protection records")
+    units = {e["produced"].get("unit") for e in done_harvests}
+    if len(units) != 1:
+        return ("Harvests", str(len(done_harvests)), "see Crop season")
+    unit = units.pop()
+    total = sum(_number(e["produced"].get("hasValue")) or 0 for e in done_harvests)
+    sub = f"{number(total / ha)} {unit_text(unit)}/ha" if ha and "/" not in (unit or "") else ""
+    sub += ("  ·  " if sub else "") + (span(done_harvests[0]["start"], done_harvests[-1]["end"])
+                                       if len(done_harvests) == 1 else f"{len(done_harvests)} harvests")
+    return ("Harvested", amount(total, unit), sub)
+
+
+def _key_figures(pdf: ReportPDF, n: _NotebookContext) -> None:
+    ctx = n.ctx
+    done_plantings = [e for e in n.season if e["kind"] == "planting" and e["start"] and e["start"] <= n.now]
+    done_harvests = [e for e in n.season
+                     if e["kind"] == "harvest" and e["start"] and e["start"] <= n.now and e["produced"]]
+    tiles = []
+    if ctx and ctx.area_m2:
+        tiles.append(("Field area", hectares_text(ctx.area_m2), f"{ctx.area_m2:,.0f} m²"))
+    if ctx and ctx.crops:
+        tiles.append(_crop_tile(ctx))
+    tiles.append(_sowing_tile(done_plantings))
+    tiles.append(_harvest_tile(done_harvests, n.ha, n.pesticide_ops))
+    pdf.key_figures(tiles)
+
+
+def _season_band(season: list):
+    """From the first start of cultivation to the last end of cultivation; None without both."""
+    starts_c = [e for e in season if e["kind"] == "start" and e["start"]]
+    ends_c = [e for e in season if e["kind"] == "end" and e["start"]]
+    return (min(e["start"] for e in starts_c), max(e["start"] for e in ends_c)) if starts_c and ends_c else None
+
+
+def _season_markers(season: list) -> list:
+    """Sowing and harvest marks; a single sowing or harvest also gets its date written next to it."""
+    season_events = []
+    plantings = [e for e in season if e["kind"] == "planting" and e["start"]]
+    harvests = [e for e in season if e["kind"] == "harvest" and e["start"]]
+    for i, e in enumerate(plantings):
+        label = (f"{'Sown' if _from_seed(e) else 'Planted'} {e['start'].day} {MONTHS[e['start'].month - 1]}"
+                 if i == 0 and len(plantings) == 1 else None)
+        season_events.append({"when": e["start"], "marker": "diamond", "kind": "sowing", "label": label})
+    for e in harvests:
+        label = f"Harvested {e['start'].day} {MONTHS[e['start'].month - 1]}" if len(harvests) == 1 else None
+        season_events.append({"when": e["start"], "marker": "diamond", "kind": "harvest", "label": label})
+    return season_events
+
+
+def _season_at_a_glance(pdf: ReportPDF, n: _NotebookContext) -> None:
+    lanes = [{"label": "Crop season", "kind": "season", "band": _season_band(n.season),
+              "events": _season_markers(n.season)}]
+    for section, label, kind, ops in (("pesticides", "Crop protection", "protection", n.pesticide_ops),
+                                      ("fertilization", "Fertilisation", "fertilisation", n.fertilization_ops),
+                                      ("irrigation", "Irrigation", "irrigation", n.irrigation_ops)):
+        if section in n.sections:
+            lanes.append({"label": label, "kind": kind,
+                          "events": [{"when": n.start_of(o)} for o in ops if o.hasStartDatetime]})
+    if "observations" in n.sections:
+        lanes.append({"label": "Observations", "kind": "observation",
+                      "events": [{"when": n.obs_time(o)} for o in n.observations if n.obs_time(o)]})
+    pdf.timeline(lanes)
+
+
+def _crop_season(pdf: ReportPDF, n: _NotebookContext) -> None:
+    several = bool(n.ctx and len(n.ctx.crops) > 1)
+    season_rows = [_season_row(e, n.ha, n.names, several, n.now) for e in n.season]
+    widths = (24, 80, 34, 40)
+    # Without records this section keeps 30 free, where the others keep 26; the notebook has always done so.
+    pdf.section("Crop season", "season", f"{len(n.season)} records" if n.season else "",
+                needs=pdf.needs_for(season_rows, widths) if season_rows else 30)
+    if n.season:
+        pdf.data_table(["Date", "What happened", "Amount", "Done by"], season_rows, widths,
+                       ("LEFT", "LEFT", "RIGHT", "LEFT"))
+    else:
+        pdf.nothing("No start of cultivation, sowing, harvest or end of cultivation was recorded in this period.")
+
+
+def _crop_protection(pdf: ReportPDF, n: _NotebookContext) -> None:
+    ha, clock = n.ha, n.clock
+    rows = []
+    for op in n.pesticide_ops:
+        product, substance = n.names.product("pest", op.usesPesticide)
+        value = op.hasAppliedAmount.numericValue if op.hasAppliedAmount else None
+        unit = op.hasAppliedAmount.unit if op.hasAppliedAmount else None
+        reason = "\n".join(p for p in (plain(op.title), plain(op.details)) if p)
+        rows.append([_when_cell(n.start_of(op), clock(op.hasEndDatetime), n.now),
+                     (f"**{plain(product)}**" if product else DASH) + (f"\n{plain(substance)}" if substance else ""),
+                     reason or DASH, f"**{amount(value, unit)}**", field_total(value, unit, ha) or DASH,
+                     plain(op.responsibleAgent) or DASH])
+    _table_section(
+        pdf, "Crop protection", "protection", f"{len(rows)} treatments",
+        ["Date and time", "Product and active substance", "Reason", "Dose", "Total", "Applied by"], rows,
+        (24, 38, 46, 19, 19, 32), ("LEFT", "LEFT", "LEFT", "RIGHT", "RIGHT", "LEFT"),
+        "No crop protection treatment was recorded in this period.",
+        f"Totals are the dose times the parcel area ({ha:.2f} ha), assuming the whole parcel was treated."
+        if ha else None)
+
+
+def _fertilisation(pdf: ReportPDF, n: _NotebookContext) -> None:
+    ha, clock = n.ha, n.clock
+    rows = []
+    for op in n.fertilization_ops:
+        product, kind = n.names.product("fertilizers", op.usesFertilizer)
+        value = op.hasAppliedAmount.numericValue if op.hasAppliedAmount else None
+        unit = op.hasAppliedAmount.unit if op.hasAppliedAmount else None
+        purpose = "\n".join(p for p in (plain(op.title), plain(op.details)) if p)
+        rows.append([_when_cell(n.start_of(op), clock(op.hasEndDatetime), n.now),
+                     (f"**{plain(product)}**" if product else DASH) + (f"\n{plain(kind)}" if kind else ""),
+                     purpose or DASH, plain(op.hasApplicationMethod) or DASH, f"**{amount(value, unit)}**",
+                     field_total(value, unit, ha) or DASH, plain(op.responsibleAgent) or DASH])
+    _table_section(
+        pdf, "Fertilisation", "fertilisation", f"{len(rows)} applications",
+        ["Date and time", "Fertiliser", "Purpose", "Method", "Rate", "Total", "Applied by"], rows,
+        (24, 34, 30, 24, 19, 17, 30), ("LEFT", "LEFT", "LEFT", "LEFT", "RIGHT", "RIGHT", "LEFT"),
+        "No fertiliser application was recorded in this period.",
+        f"Totals are the rate times the parcel area ({ha:.2f} ha)." if ha else None)
+
+
+def _irrigation(pdf: ReportPDF, n: _NotebookContext) -> None:
+    ha, clock = n.ha, n.clock
+    rows = []
+    total_m3 = 0.0
+    for op in n.irrigation_ops:
+        value = op.hasAppliedAmount.numericValue if op.hasAppliedAmount else None
+        unit = op.hasAppliedAmount.unit if op.hasAppliedAmount else None
+        dose = f"**{amount(value, unit)}**"
+        total = field_total(value, unit, ha)
+        if value is not None and unit_text(unit) == "m³/ha":
+            dose += f"\n{number(value / 10)} mm"
+            total_m3 += value * ha
+        elif value is not None and unit_text(unit) == "m³":
+            total_m3 += value
+        rows.append([_when_cell(n.start_of(op), clock(op.hasEndDatetime), n.now),
+                     irrigation_system_text(op.usesIrrigationSystem),
+                     "\n".join(p for p in (plain(op.title), plain(op.details)) if p) or DASH,
+                     dose, total or DASH, plain(op.responsibleAgent) or DASH])
+    note = None
+    if total_m3:
+        note = (f"In all {number(total_m3)} m³ of water" + (f" on {ha:.2f} ha" if ha else "")
+                + ". 1 mm of water is 10 m³ per hectare.")
+    _table_section(
+        pdf, "Irrigation", "irrigation", f"{len(rows)} irrigations",
+        ["Date and time", "System", "Notes", "Water", "Total", "Applied by"], rows,
+        (24, 22, 48, 24, 24, 36), ("LEFT", "LEFT", "LEFT", "RIGHT", "RIGHT", "LEFT"),
+        "No irrigation was recorded for this parcel in this period.", note)
+
+
+def _observation_row(n: _NotebookContext, o) -> list:
+    prop = plain(o.observedProperty) or plain(o.title) or DASH
+    result = DASH
+    if o.hasResult and o.hasResult.hasValue not in (None, ""):
+        unit = unit_text(o.hasResult.unit)
+        result = f"**{plain(o.hasResult.hasValue)}**" + (
+            ("\n" if len(unit) > 6 else " ") + unit if unit else "")
+    notes = [plain(o.details)] if o.details else []
+    title = plain(o.title)
+    if title and o.observedProperty and title.lower() != prop.lower() and not (
+            o.hasResult and o.hasResult.hasValue and str(o.hasResult.hasValue) in title):
+        notes.insert(0, title)
+    return [_when_cell(n.obs_time(o), None, n.now, with_times=False), prop, result, "\n".join(notes) or DASH]
+
+
+def _observations(pdf: ReportPDF, n: _NotebookContext) -> None:
+    rows = [_observation_row(n, o) for o in n.observations]
+    _table_section(
+        pdf, "Observations", "observation", f"{len(rows)} observations",
+        ["Date", "Observed", "Result", "Notes"], rows, (24, 52, 32, 70), ("LEFT", "LEFT", "LEFT", "LEFT"),
+        "No observation was recorded in this period.")
+
+
+def _certification(pdf: ReportPDF, cert: Optional[QualityCertification]) -> None:
+    """The quality certification, when one was given, in two columns."""
+    cert = cert or QualityCertification()
+    certification = [
+        ("Certification", cert.cert_type), ("Number or reference", cert.cert_number),
+        ("Issued by", cert.cert_issuing_body), ("Issued on", cert.cert_issue_date),
+        ("Valid until", cert.cert_expiry_date), ("Notes", cert.cert_notes),
+    ]
+    if any(value for _, value in certification):
+        certification = [(label, _date_or_text(value)) for label, value in certification]
+        filled = [item for item in certification if item[1]]
+        half = (len(filled) + 1) // 2
+        pdf.section("Quality certification", "season", needs=40)
+        top = pdf.get_y()
+        left = pdf.facts(filled[:half], x=16, y=top, w=86)
+        right = pdf.facts(filled[half:], x=110, y=top, w=84)
+        pdf.set_y(max(left, right) + 2)
 
 
 def create_field_notebook_pdf(
-    parcel_id: str,
+    notebook: FieldNotebook,
     token: str,
-    from_date=None,
-    to_date=None,
-    irrigation_ops: list = None,
-    fertilization_ops: list = None,
-    pesticide_ops: list = None,
-    observations: list = None,
-    forecasting_data: list = None,
-    crops: list = None,
-    cert_type: str = None,
-    cert_number: str = None,
-    cert_issuing_body: str = None,
-    cert_issue_date: str = None,
-    cert_expiry_date: str = None,
-    cert_notes: str = None,
-    include_irrigation: bool = True,
-    include_fertilization: bool = True,
-    include_pesticides: bool = True,
-    include_observations: bool = True,
-) -> EX:
-    irrigation_ops = irrigation_ops or []
-    fertilization_ops = fertilization_ops or []
-    pesticide_ops = pesticide_ops or []
-    observations = observations or []
-    forecasting_data = forecasting_data or []
-    crops = crops or []
-
-    pdf = EX()
-    add_fonts(pdf)
-    pdf.set_auto_page_break(auto=True, margin=20)
+    report_id: str = None,
+    parcel: ParcelContext = None,
+) -> ReportPDF:
+    """The field notebook of a parcel, from records already read from Farm Calendar."""
+    n = _notebook_context(notebook, token, parcel)
+    pdf = ReportPDF("Field notebook", report_id=report_id, created=n.clock.today())
     pdf.add_page()
-    pdf.ln(2)
-
-    today = datetime.datetime.now().strftime("%d/%m/%Y")
-    from_str = from_date.strftime("%d/%m/%Y") if from_date else "\u2014"
-    to_str = to_date.strftime("%d/%m/%Y") if to_date else today
-
-    pdf.set_font("FreeSerif", "B", 18)
-    pdf.cell(0, 12, "Field Notebook", ln=True, align="C")
-    pdf.set_font("FreeSerif", "", 9)
-    pdf.cell(
-        0, 6,
-        f"Generated: {today}     |     Reporting period: {from_str} \u2013 {to_str}",
-        ln=True, align="C",
-    )
-    pdf.ln(4)
-    y = pdf.get_y()
-    pdf.line(pdf.l_margin, y, pdf.w - pdf.r_margin, y)
-
-    _section_header(pdf, "1", "Farm & Parcel Information")
-
-    parcel_data = None
-    if parcel_id and settings.REPORTING_USING_GATEKEEPER:
-        parcel_data = display_pdf_parcel_details(pdf, parcel_id, geolocator, token)
+    _title(pdf, n, notebook)
+    _key_figures(pdf, n)
+    _season_at_a_glance(pdf, n)
+    if n.ctx:
+        farm_and_parcel(pdf, n.ctx)
     else:
-        _no_data(pdf, "Parcel details require Gatekeeper mode to be enabled.")
-
-    _render_crops_section(pdf, crops)
-
-    if parcel_data and parcel_data.lat and parcel_data.long:
-        try:
-            image_bytes = fetch_wms_image(parcel_data.lat, parcel_data.long)
-            pdf.ln(2)
-            x_start = (pdf.w - 120) / 2
-            pdf.set_x(x_start)
-            pdf.image(io.BytesIO(image_bytes), type="png", w=120)
-            pdf.ln(2)
-        except SatelliteImageException:
-            logger.info("Satellite image unavailable, continuing without it.")
+        pdf.nothing("The parcel couldn't be read, so its details and map are left out.")
 
     pdf.add_page()
-    _section_header(pdf, "2", "Forecasting Models \u2013 Last 15 Days")
+    _crop_season(pdf, n)
+    if "pesticides" in notebook.sections:
+        _crop_protection(pdf, n)
+    if "fertilization" in notebook.sections:
+        _fertilisation(pdf, n)
+    if "irrigation" in notebook.sections:
+        _irrigation(pdf, n)
+    if "observations" in notebook.sections:
+        _observations(pdf, n)
+    _certification(pdf, notebook.certification)
 
-    if not forecasting_data:
-        _no_data(pdf, "No forecasting data available (service not configured or no data returned).")
-    else:
-        pdf.set_font("FreeSerif", "B", 10)
-        with pdf.table(text_align="CENTER") as table:
-            row = table.row()
-            row.cell("Pest / Model")
-            row.cell("Risk Level")
-            row.cell("Date")
-            row.cell("Notes")
-            pdf.set_font("FreeSerif", "", 9)
-            for entry in forecasting_data:
-                row = table.row()
-                row.cell(str(entry.get("pest") or entry.get("name") or "\u2014"))
-                row.cell(str(entry.get("riskLevel") or entry.get("risk_level") or "\u2014"))
-                row.cell(str(entry.get("date") or "\u2014"))
-                row.cell(str(entry.get("notes") or entry.get("details") or "\u2014"))
-
-    _sec = [3]
-
-    def _next_sec() -> str:
-        n = str(_sec[0])
-        _sec[0] += 1
-        return n
-
-    if include_pesticides:
-        pdf.add_page()
-        _section_header(pdf, _next_sec(), "Pest Treatment Activities")
-
-        if not pesticide_ops:
-            _no_data(pdf, "No pesticide treatment activities recorded for this period.")
-        else:
-            try:
-                pesticide_ops.sort(key=lambda x: x.hasStartDatetime or datetime.datetime.min)
-            except Exception:
-                pass
-            pdf.set_font("FreeSerif", "B", 10)
-            with pdf.table(text_align="CENTER") as table:
-                row = table.row()
-                row.cell("Date")
-                row.cell("Title")
-                row.cell("Pesticide")
-                row.cell("Dose")
-                row.cell("Unit")
-                row.cell("Agent")
-                pdf.set_font("FreeSerif", "", 9)
-                for op in pesticide_ops:
-                    row = table.row()
-                    row.cell(
-                        op.hasStartDatetime.strftime("%d/%m/%Y")
-                        if op.hasStartDatetime else "\u2014"
-                    )
-                    row.cell(op.title or "\u2014")
-                    row.cell(get_pest_from_obj(op, token) or "\u2014")
-                    row.cell(
-                        str(op.hasAppliedAmount.numericValue)
-                        if op.hasAppliedAmount else "\u2014"
-                    )
-                    row.cell(
-                        op.hasAppliedAmount.unit
-                        if op.hasAppliedAmount else "\u2014"
-                    )
-                    row.cell(op.responsibleAgent or "\u2014")
-
-    if include_fertilization:
-        pdf.add_page()
-        _section_header(pdf, _next_sec(), "Fertilization Activities")
-
-        if not fertilization_ops:
-            _no_data(pdf, "No fertilization activities recorded for this period.")
-        else:
-            try:
-                fertilization_ops.sort(key=lambda x: x.hasStartDatetime or datetime.datetime.min)
-            except Exception:
-                pass
-            pdf.set_font("FreeSerif", "B", 10)
-            with pdf.table(text_align="CENTER") as table:
-                row = table.row()
-                row.cell("Date")
-                row.cell("Title")
-                row.cell("Fertilizer")
-                row.cell("Application Method")
-                row.cell("Dose")
-                row.cell("Unit")
-                row.cell("Agent")
-                pdf.set_font("FreeSerif", "", 9)
-                for op in fertilization_ops:
-                    row = table.row()
-                    row.cell(
-                        op.hasStartDatetime.strftime("%d/%m/%Y")
-                        if op.hasStartDatetime else "\u2014"
-                    )
-                    row.cell(op.title or "\u2014")
-                    fertilizer_name = "\u2014"
-                    if op.usesFertilizer:
-                        fertilizer_name = (
-                            op.usesFertilizer.get("name")
-                            or op.usesFertilizer.get("@id", "").split(":")[-1]
-                            or "Yes"
-                        )
-                    row.cell(fertilizer_name)
-                    row.cell(op.hasApplicationMethod or "\u2014")
-                    row.cell(
-                        str(op.hasAppliedAmount.numericValue)
-                        if op.hasAppliedAmount else "\u2014"
-                    )
-                    row.cell(
-                        op.hasAppliedAmount.unit
-                        if op.hasAppliedAmount else "\u2014"
-                    )
-                    row.cell(op.responsibleAgent or "\u2014")
-
-    if include_irrigation:
-        pdf.add_page()
-        _section_header(pdf, _next_sec(), "Irrigation Activities")
-
-        if not irrigation_ops:
-            _no_data(pdf, "No irrigation activities recorded for this period.")
-        else:
-            try:
-                irrigation_ops.sort(key=lambda x: x.hasStartDatetime or datetime.datetime.min)
-            except Exception:
-                pass
-            pdf.set_font("FreeSerif", "B", 10)
-            with pdf.table(text_align="CENTER") as table:
-                row = table.row()
-                row.cell("Start Date")
-                row.cell("End Date")
-                row.cell("Title")
-                row.cell("Irrigation System")
-                row.cell("Dose")
-                row.cell("Unit")
-                row.cell("Agent")
-                pdf.set_font("FreeSerif", "", 9)
-                for op in irrigation_ops:
-                    row = table.row()
-                    row.cell(
-                        op.hasStartDatetime.strftime("%d/%m/%Y")
-                        if op.hasStartDatetime else "\u2014"
-                    )
-                    row.cell(
-                        op.hasEndDatetime.strftime("%d/%m/%Y")
-                        if op.hasEndDatetime else "\u2014"
-                    )
-                    row.cell(op.title or "\u2014")
-                    sys_name = "\u2014"
-                    if isinstance(op.usesIrrigationSystem, dict):
-                        sys_name = op.usesIrrigationSystem.get("name") or "\u2014"
-                    elif op.usesIrrigationSystem:
-                        sys_name = op.usesIrrigationSystem
-                    row.cell(sys_name)
-                    row.cell(
-                        str(op.hasAppliedAmount.numericValue)
-                        if op.hasAppliedAmount else "\u2014"
-                    )
-                    row.cell(
-                        op.hasAppliedAmount.unit
-                        if op.hasAppliedAmount else "\u2014"
-                    )
-                    row.cell(op.responsibleAgent or "\u2014")
-
-    if include_observations:
-        pdf.add_page()
-        _section_header(pdf, _next_sec(), "Crop Data & Observations")
-
-        if not observations:
-            _no_data(pdf, "No observations recorded for this period.")
-        else:
-            try:
-                observations.sort(
-                    key=lambda x: x.hasStartDatetime or x.phenomenonTime or datetime.datetime.min
-                )
-            except Exception:
-                pass
-            pdf.set_font("FreeSerif", "B", 10)
-            with pdf.table(text_align="CENTER") as table:
-                row = table.row()
-                row.cell("Date")
-                row.cell("Title")
-                row.cell("Observed Property")
-                row.cell("Value")
-                row.cell("Unit")
-                row.cell("Details")
-                pdf.set_font("FreeSerif", "", 9)
-                for obs in observations:
-                    row = table.row()
-                    date_val = obs.hasStartDatetime or obs.phenomenonTime
-                    row.cell(
-                        date_val.strftime("%d/%m/%Y") if date_val else "\u2014"
-                    )
-                    row.cell(obs.title or "\u2014")
-                    row.cell(obs.observedProperty or "\u2014")
-                    row.cell(
-                        str(obs.hasResult.hasValue)
-                        if obs.hasResult and obs.hasResult.hasValue else "\u2014"
-                    )
-                    row.cell(
-                        obs.hasResult.unit
-                        if obs.hasResult and obs.hasResult.unit else "\u2014"
-                    )
-                    row.cell(obs.details or "\u2014")
-
-    pdf.ln(8)
-    pdf.set_font("FreeSerif", "B", 12)
-    pdf.cell(0, 8, "Quality Certification", ln=True)
-    y = pdf.get_y()
-    pdf.line(pdf.l_margin, y, pdf.w - pdf.r_margin, y)
-    pdf.ln(4)
-    cert_fields = [
-        ("Certification Type", cert_type),
-        ("Certification Number / Reference", cert_number),
-        ("Issuing Body", cert_issuing_body),
-        ("Issue Date", cert_issue_date),
-        ("Expiry Date", cert_expiry_date),
-        ("Notes", cert_notes),
-    ]
-    for label, value in cert_fields:
-        pdf.set_font("FreeSerif", "B", 10)
-        pdf.cell(72, 9, f"{label}:")
-        pdf.set_font("FreeSerif", "", 10)
-        if value:
-            pdf.multi_cell(0, 9, value, ln=True)
-        else:
-            pdf.cell(0, 9, "_____________________________________________", ln=True)
-        pdf.ln(1)
-
+    pdf.ln(3)
+    pdf.paragraph("About this notebook: it lists what was recorded for this parcel in OpenAgri's farm calendar. "
+                  "Product names come from the registers loaded into OpenAgri. Check the records with the people "
+                  "who did the work before handing the notebook on.", size=7.6, color=(80, 91, 102))
     return pdf
 
 
@@ -454,20 +505,13 @@ def process_field_notebook_data(
     parcel_id: str = None,
     from_date: datetime.date = None,
     to_date: datetime.date = None,
-    cert_type: str = None,
-    cert_number: str = None,
-    cert_issuing_body: str = None,
-    cert_issue_date: str = None,
-    cert_expiry_date: str = None,
-    cert_notes: str = None,
+    certification: Optional[QualityCertification] = None,
     include_irrigation: bool = True,
     include_fertilization: bool = True,
     include_pesticides: bool = True,
     include_observations: bool = True,
 ) -> None:
-    """
-    Fetch all field activity data for a parcel and generate a unified Field Notebook PDF.
-    """
+    """Fetch all field activity data for a parcel and generate a unified Field Notebook PDF."""
     if not settings.REPORTING_USING_GATEKEEPER:
         raise HTTPException(
             status_code=400,
@@ -476,70 +520,56 @@ def process_field_notebook_data(
 
     params = _base_params(parcel_id, from_date, to_date)
 
-    crops = _fetch_crops_for_parcel(parcel_id, token)
-
     raw_irrigations = _fetch_list("irrigations", token, params) if include_irrigation else []
     raw_fertilizations = _fetch_list("fertilization", token, params) if include_fertilization else []
     raw_pesticides = _fetch_list("pesticides", token, params) if include_pesticides else []
-
     raw_observations = _fetch_list("observations", token, params) if include_observations else []
-
-    forecasting_data = _fetch_forecasting(token, parcel_id)
+    season_records = {kind: fc_list(key, token, {k: v for k, v in params.items() if k != "format"})
+                      for key, kind in SEASON_LISTS}
 
     try:
         irrigation_ops = [IrrigationOperation.model_validate(item) for item in raw_irrigations]
-    except Exception as e:
-        logger.error(f"Error parsing irrigation operations: {e}")
+    except Exception:
+        logger.exception("Error parsing irrigation operations")
         irrigation_ops = []
 
     try:
         fertilization_ops = [FertilizationOperation.model_validate(item) for item in raw_fertilizations]
-    except Exception as e:
-        logger.error(f"Error parsing fertilization operations: {e}")
+    except Exception:
+        logger.exception("Error parsing fertilization operations")
         fertilization_ops = []
 
     try:
         pesticide_ops = [CropProtectionOperation.model_validate(item) for item in raw_pesticides]
-    except Exception as e:
-        logger.error(f"Error parsing pesticide operations: {e}")
+    except Exception:
+        logger.exception("Error parsing pesticide operations")
         pesticide_ops = []
 
     try:
         observations = [CropObservation.model_validate(item) for item in raw_observations]
-    except Exception as e:
-        logger.error(f"Error parsing observations: {e}")
+    except Exception:
+        logger.exception("Error parsing observations")
         observations = []
 
     try:
-        pdf = create_field_notebook_pdf(
-            parcel_id=parcel_id,
-            token=token,
-            from_date=from_date,
-            to_date=to_date,
-            irrigation_ops=irrigation_ops,
-            fertilization_ops=fertilization_ops,
-            pesticide_ops=pesticide_ops,
-            observations=observations,
-            forecasting_data=forecasting_data,
-            crops=crops,
-            cert_type=cert_type,
-            cert_number=cert_number,
-            cert_issuing_body=cert_issuing_body,
-            cert_issue_date=cert_issue_date,
-            cert_expiry_date=cert_expiry_date,
-            cert_notes=cert_notes,
-            include_irrigation=include_irrigation,
-            include_fertilization=include_fertilization,
-            include_pesticides=include_pesticides,
-            include_observations=include_observations,
+        sections = {name for name, wanted in (
+            ("irrigation", include_irrigation), ("fertilization", include_fertilization),
+            ("pesticides", include_pesticides), ("observations", include_observations)) if wanted}
+        notebook = FieldNotebook(
+            parcel_id=parcel_id, from_date=from_date, to_date=to_date, irrigation_ops=irrigation_ops,
+            fertilization_ops=fertilization_ops, pesticide_ops=pesticide_ops, observations=observations,
+            season_records=season_records, certification=certification, sections=frozenset(sections),
         )
+        pdf = create_field_notebook_pdf(notebook, token=token, report_id=pdf_file_name.split("/")[-1])
     except Exception as e:
-        logger.error(f"Field Notebook PDF generation failed: {e}")
+        logger.exception("Field Notebook PDF generation failed")
         raise HTTPException(
             status_code=400,
             detail=f"Field Notebook PDF generation failed: {e}",
-        )
+        ) from e
 
     pdf_dir = f"{settings.PDF_DIRECTORY}{pdf_file_name}"
     os.makedirs(os.path.dirname(f"{pdf_dir}.pdf"), exist_ok=True)
     pdf.output(f"{pdf_dir}.pdf")
+
+    notify_stress_test_callback(pdf_file_name)

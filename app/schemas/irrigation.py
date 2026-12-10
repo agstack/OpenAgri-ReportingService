@@ -1,3 +1,5 @@
+"""Farm Calendar's irrigation, fertilisation and crop protection operations, as the reports read them."""
+
 from datetime import datetime
 from typing import List, Optional, Union
 
@@ -5,12 +7,13 @@ from pydantic import BaseModel, Field
 
 
 class QuantityValue(BaseModel):
-    """Model for quantity measurements"""
+    """Model for quantity measurements."""
 
     unit: str
     numericValue: float
 
 class GenericModel(BaseModel):
+    """What every operation has: its type, id, title, times, the person responsible and the applied amount."""
     type: str = Field(alias="@type")
     id: str = Field(alias="@id")
     activityType: Optional[dict] = None
@@ -23,14 +26,16 @@ class GenericModel(BaseModel):
     hasAppliedAmount: QuantityValue
 
 class IrrigationOperation(GenericModel):
-    """Model for irrigation operations"""
+    """Model for irrigation operations."""
     usesIrrigationSystem: Optional[Union[str, dict]] = None
     operatedOn: Optional[dict] = None
 
 class FertilizationOperation(IrrigationOperation):
+    """A fertiliser application: the fertiliser, the method and the amount."""
     hasApplicationMethod: Optional[str] = None
     usesFertilizer: Optional[dict] = None
 
 class CropProtectionOperation(GenericModel):
+    """A crop protection treatment: the product and the dose."""
     operatedOn: Optional[dict] = None
     usesPesticide: Optional[dict] = None
