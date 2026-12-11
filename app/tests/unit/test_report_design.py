@@ -54,6 +54,15 @@ class TestReportFormats(TestCase):
         assert unit_text("m3/hectare") == "m³/ha"
         assert per_hectare("kg/ha") and not per_hectare("kg")
 
+    def test_counts_use_the_singular_for_one(self):
+        from utils.report_style import count
+
+        assert count(1, "irrigation") == "1 irrigation"
+        assert count(3, "irrigation") == "3 irrigations"
+        assert count(0, "observation") == "0 observations"
+        assert count(1, "activity", "activities") == "1 activity"
+        assert count(2, "activity", "activities") == "2 activities"
+
     def test_registry_texts_are_tidied(self):
         from utils.report_style import tidy_registry_text
 

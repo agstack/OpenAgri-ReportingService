@@ -1,5 +1,6 @@
 """The FastAPI application: registration with GateKeeper at start-up, CORS and the API routes."""
 
+import os
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -33,3 +34,11 @@ if settings.REPORTING_BACKEND_CORS_ORIGINS:
     )
 
 app.include_router(api_router, prefix="/api/v1")
+
+
+@app.get("/version", include_in_schema=False)
+def version():
+    """The commit this image was built from (OPENAGRI_COMMIT, set at build time), for the GateKeeper's version
+    check. Not in the API documentation and not registered with the GateKeeper (it is asked at the internal
+    address)."""
+    return {"service": "reporting", "commit": os.environ.get("OPENAGRI_COMMIT", "").strip()}
