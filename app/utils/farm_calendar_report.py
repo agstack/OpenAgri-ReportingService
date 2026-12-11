@@ -22,7 +22,7 @@ from utils.generate_aggregation_data import line_chart
 from utils.json_handler import make_get_request
 from utils.report_context import Names, farm_and_parcel, geolocator, load_parcel
 from utils.report_style import (
-    BLANK, CONTENT_WIDTH, DASH, LEFT, LocalTime, ReportPDF, amount, day, day_long, plain, span, unit_text,
+    BLANK, CONTENT_WIDTH, DASH, LEFT, LocalTime, ReportPDF, amount, count, day, day_long, plain, span, unit_text,
 )
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -186,7 +186,7 @@ def _started_tile(r: _CompostReport) -> tuple:
     start = r.local(op.hasStartDatetime)
     days = (min(now, op.hasEndDatetime or now) - op.hasStartDatetime).days if op.hasStartDatetime else None
     running = days and days > 0 and (not op.hasEndDatetime or op.hasEndDatetime > now)
-    return ("Started", day(start), f"{days} days ago" if running
+    return ("Started", day(start), f"{count(days, 'day')} ago" if running
             else (f"finished {day(r.local(op.hasEndDatetime))}" if op.hasEndDatetime else ""))
 
 
@@ -282,7 +282,7 @@ def _piles(pdf: ReportPDF, r: _CompostReport) -> None:
              span(r.local(op.hasStartDatetime), r.local(op.hasEndDatetime)), plain(op.responsibleAgent) or DASH]
             for op in r.operations]
     widths = (34, 74, 36, 34)
-    pdf.section("Compost piles", "compost", f"{len(rows)} piles", needs=pdf.table_height(rows, widths) + 12)
+    pdf.section("Compost piles", "compost", count(len(rows), "pile"), needs=pdf.table_height(rows, widths) + 12)
     pdf.data_table(["Pile", "Operation", "Period", "Responsible"], rows, widths, ("LEFT", "LEFT", "LEFT", "LEFT"))
 
 
@@ -363,7 +363,7 @@ def _turning_and_watering(pdf: ReportPDF, r: _CompostReport) -> None:
     _with_pile_column(headings, aligns, r.single)
     _drop_empty_columns(rows, widths, headings, aligns, 0 if r.single else 1)
     if r.operations or rows:
-        pdf.section("Turning and watering", "season", f"{len(rows)} records" if rows else "",
+        pdf.section("Turning and watering", "season", count(len(rows), "record") if rows else "",
                     needs=pdf.needs_for(rows, widths))
         if rows:
             pdf.data_table(headings, rows, widths, aligns)
@@ -392,7 +392,7 @@ def _measurements(pdf: ReportPDF, r: _CompostReport) -> None:
     headings = ["Date and time", "Measured", "Result", "Notes"]
     aligns = ["LEFT", "LEFT", "LEFT", "LEFT"]
     _with_pile_column(headings, aligns, r.single)
-    pdf.section("Measurements", "observation", f"{len(rows)} measurements" if rows else "",
+    pdf.section("Measurements", "observation", count(len(rows), "measurement") if rows else "",
                 needs=pdf.needs_for(rows, widths))
     if rows:
         pdf.data_table(headings, rows, widths, aligns)

@@ -233,6 +233,11 @@ def tidy_registry_text(text: Optional[str]) -> str:
     return text.capitalize() if text.isupper() else text
 
 
+def count(n: int, singular: str, plural: Optional[str] = None) -> str:
+    """A number with its noun in the right form: "1 irrigation", "3 irrigations", "2 activities"."""
+    return f"{n} {singular if n == 1 else (plural or singular + 's')}"
+
+
 def plain(text) -> str:
     """Text from the records, made safe for table cells that use **bold**."""
     if text is None:

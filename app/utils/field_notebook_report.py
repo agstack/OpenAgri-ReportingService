@@ -17,7 +17,7 @@ from utils.report_context import (
     Names, ParcelContext, farm_and_parcel, fc_list, geolocator, irrigation_system_text, load_parcel,
 )
 from utils.report_style import (
-    DASH, MONTHS, LocalTime, ReportPDF, day, amount, as_datetime, day_long, field_total, hectares_text, number,
+    DASH, MONTHS, LocalTime, ReportPDF, count, day, amount, as_datetime, day_long, field_total, hectares_text, number,
     period_text, plain, span, unit_text,
 )
 
@@ -363,7 +363,7 @@ def _crop_protection(pdf: ReportPDF, n: _NotebookContext) -> None:
                      reason or DASH, f"**{amount(value, unit)}**", field_total(value, unit, ha) or DASH,
                      plain(op.responsibleAgent) or DASH])
     _table_section(
-        pdf, "Crop protection", "protection", f"{len(rows)} treatments",
+        pdf, "Crop protection", "protection", count(len(rows), "treatment"),
         ["Date and time", "Product and active substance", "Reason", "Dose", "Total", "Applied by"], rows,
         (24, 38, 46, 19, 19, 32), ("LEFT", "LEFT", "LEFT", "RIGHT", "RIGHT", "LEFT"),
         "No crop protection treatment was recorded in this period.",
@@ -384,7 +384,7 @@ def _fertilisation(pdf: ReportPDF, n: _NotebookContext) -> None:
                      purpose or DASH, plain(op.hasApplicationMethod) or DASH, f"**{amount(value, unit)}**",
                      field_total(value, unit, ha) or DASH, plain(op.responsibleAgent) or DASH])
     _table_section(
-        pdf, "Fertilisation", "fertilisation", f"{len(rows)} applications",
+        pdf, "Fertilisation", "fertilisation", count(len(rows), "application"),
         ["Date and time", "Fertiliser", "Purpose", "Method", "Rate", "Total", "Applied by"], rows,
         (24, 34, 30, 24, 19, 17, 30), ("LEFT", "LEFT", "LEFT", "LEFT", "RIGHT", "RIGHT", "LEFT"),
         "No fertiliser application was recorded in this period.",
@@ -414,7 +414,7 @@ def _irrigation(pdf: ReportPDF, n: _NotebookContext) -> None:
         note = (f"In all {number(total_m3)} m³ of water" + (f" on {ha:.2f} ha" if ha else "")
                 + ". 1 mm of water is 10 m³ per hectare.")
     _table_section(
-        pdf, "Irrigation", "irrigation", f"{len(rows)} irrigations",
+        pdf, "Irrigation", "irrigation", count(len(rows), "irrigation"),
         ["Date and time", "System", "Notes", "Water", "Total", "Applied by"], rows,
         (24, 22, 48, 24, 24, 36), ("LEFT", "LEFT", "LEFT", "RIGHT", "RIGHT", "LEFT"),
         "No irrigation was recorded for this parcel in this period.", note)
@@ -438,7 +438,7 @@ def _observation_row(n: _NotebookContext, o) -> list:
 def _observations(pdf: ReportPDF, n: _NotebookContext) -> None:
     rows = [_observation_row(n, o) for o in n.observations]
     _table_section(
-        pdf, "Observations", "observation", f"{len(rows)} observations",
+        pdf, "Observations", "observation", count(len(rows), "observation"),
         ["Date", "Observed", "Result", "Notes"], rows, (24, 52, 32, 70), ("LEFT", "LEFT", "LEFT", "LEFT"),
         "No observation was recorded in this period.")
 

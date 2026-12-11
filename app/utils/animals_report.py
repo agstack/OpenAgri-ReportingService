@@ -16,7 +16,7 @@ from utils.generate_aggregation_data import line_chart
 from utils.json_handler import make_get_request
 from utils.report_context import farm_and_parcel, geolocator, load_parcel
 from utils.report_style import (
-    CONTENT_WIDTH, DASH, LEFT, LocalTime, ReportPDF, day, day_long, number, period_text, plain, span, unit_text,
+    CONTENT_WIDTH, DASH, LEFT, LocalTime, ReportPDF, count, day, day_long, number, period_text, plain, span, unit_text,
 )
 
 
@@ -147,7 +147,7 @@ def _age(birthdate, today) -> str:
     if months < 0:
         return ""
     if months < 24:
-        return f"{months} months"
+        return count(months, "month")
     return f"{months // 12} years"
 
 
@@ -341,7 +341,7 @@ def _herd_table(pdf: ReportPDF, r: _AnimalReport) -> None:
                      (day(a.birthdate) + age) if a.birthdate else DASH,
                      plain(a.isMemberOfAnimalGroup.hasName) if a.isMemberOfAnimalGroup else DASH])
     widths = (48, 44, 22, 28, 36)
-    pdf.section("Animals", "animals", f"{len(rows)} animals", needs=pdf.needs_for(rows, widths))
+    pdf.section("Animals", "animals", count(len(rows), "animal"), needs=pdf.needs_for(rows, widths))
     pdf.data_table(["Animal", "Species and breed", "Sex", "Born", "Group"], rows, widths,
                    ("LEFT", "LEFT", "LEFT", "LEFT", "LEFT"))
 
@@ -349,7 +349,8 @@ def _herd_table(pdf: ReportPDF, r: _AnimalReport) -> None:
 def _herd_activities(pdf: ReportPDF, r: _AnimalReport) -> None:
     rows = [r.activity_row(act) for act in r.herd]
     widths = (28, 82, 30, 38)
-    pdf.section("Herd activities", "animals", f"{len(rows)} activities", needs=pdf.needs_for(rows, widths))
+    pdf.section("Herd activities", "animals", count(len(rows), "activity", "activities"),
+                needs=pdf.needs_for(rows, widths))
     pdf.data_table(["Date and time", "Activity", "Machinery", "Done by"], rows, widths,
                    ("LEFT", "LEFT", "LEFT", "LEFT"))
 
@@ -361,7 +362,7 @@ def _animal_activities(pdf: ReportPDF, r: _AnimalReport) -> None:
     headings = ["Date and time", "Activity", "Machinery", "Done by"] if single else \
         ["Date and time", "Animal", "Activity", "Machinery", "Done by"]
     pdf.section("Activities" if single else "Animal activities", "animals",
-                f"{len(rows)} activities" if rows else "", needs=pdf.needs_for(rows, widths))
+                count(len(rows), "activity", "activities") if rows else "", needs=pdf.needs_for(rows, widths))
     if rows:
         pdf.data_table(headings, rows, widths, ["LEFT"] * len(widths))
     else:
@@ -399,7 +400,8 @@ def _milk_recording(pdf: ReportPDF, r: _AnimalReport) -> None:
     rows = [_milk_row(r, animal, m) for animal, m in milk]
     headings = _milk_headings(milk, single)
     widths = (26, 18, 18, 24, 18, 20, 30, 24) if single else (22, 28, 15, 16, 20, 15, 18, 26, 18)
-    pdf.section("Milk recording", "milk", f"{len(rows)} recordings" if rows else "", needs=pdf.needs_for(rows, widths))
+    pdf.section("Milk recording", "milk", count(len(rows), "recording") if rows else "",
+                needs=pdf.needs_for(rows, widths))
     if rows:
         pdf.data_table(headings, rows, widths, ["LEFT"] * (1 if single else 2) + ["RIGHT"] * 7, font_size=8.4)
         controls = sorted({plain(m.hasControl) for _, m in milk if m.hasControl})
