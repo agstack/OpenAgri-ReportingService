@@ -82,6 +82,39 @@ class TestReportFormats(TestCase):
         two_days = (datetime.datetime(2025, 12, 2, tzinfo=UTC), datetime.datetime(2025, 12, 3, tzinfo=UTC))
         assert span(*two_days) == "2–3 Dec 2025"
 
+    def test_durations_are_given_to_the_minute(self):
+        from utils.report_style import DASH, duration_text
+
+        assert duration_text(45 * 60) == "45 min"
+        assert duration_text(3 * 3600) == "3 h"
+        assert duration_text(2.5 * 3600 + 20) == "2 h 30 min"
+        assert duration_text(1234 * 3600) == "1,234 h"
+        assert duration_text(None) == DASH
+
+    def test_an_irrigation_report_counts_the_hours_irrigated(self):
+        from schemas import IrrigationOperation
+        from utils import irrig_fert_pest_report as irr
+
+        # 06:30-09:30 three times, and once without an end time.
+        ops = [IrrigationOperation.model_validate(_op("IrrigationOperation", f"2026-0{m}-12T06:30:00Z", 250, "m3/hectare"))
+               for m in (5, 6, 7)]
+        no_end = IrrigationOperation.model_validate({**_op("IrrigationOperation", "2026-08-12T06:30:00Z", 250, "m3/hectare"),
+                                                     "hasEndDatetime": None})
+        with patch.object(irr, "load_parcel", lambda *a, **k: _parcel_context()), \
+                patch.object(irr, "Names", lambda token: None):
+            report = irr._operations_report(ops, "irrigation", "t", None, "p1", False)
+            tiles, _ = irr._irrigation_tiles(report)
+            assert ("Time irrigated", "9 h", "average 3 h") in tiles
+            assert not [t for t in tiles if t[0] == "Per irrigation"]  # its average is in the Totals table
+            assert irr._record_row(report, report.operations[0])[0].endswith("\n3 h")
+
+            report = irr._operations_report(ops + [no_end], "irrigation", "t", None, "p1", False)
+            assert ("Time irrigated", "9 h", "3 of 4 with an end time") in irr._irrigation_tiles(report)[0]
+
+            single = irr._operations_report(ops[:1], "irrigation", "t", None, "p1", True)
+            date_tile = irr._single_record_tiles(single)[0]
+            assert date_tile[0] == "Date" and date_tile[2].endswith(" · 3 h"), date_tile
+
 
 class TestReportLayouts(TestCase):
     """Every report kind is drawn from sample records, with Farm Calendar and the map services left out."""
