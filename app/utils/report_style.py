@@ -188,6 +188,17 @@ def number(value, decimals: Optional[int] = None, trim: bool = True) -> str:
     return "0" if text in ("-0", "") else text
 
 
+def duration_text(seconds: Optional[float]) -> str:
+    """How long something took, to the minute: 45 min / 3 h / 2 h 30 min / 142 h."""
+    if seconds is None or seconds < 0:
+        return DASH
+    minutes = round(seconds / 60)
+    hours, minutes = divmod(minutes, 60)
+    if not hours:
+        return f"{minutes} min"
+    return f"{hours:,} h" + (f" {minutes} min" if minutes else "")
+
+
 def unit_text(unit: Optional[str]) -> str:
     """How a unit is printed: m3/hectare -> m³/ha."""
     if not unit:

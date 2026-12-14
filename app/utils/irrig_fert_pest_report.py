@@ -17,8 +17,8 @@ from utils.generate_aggregation_data import bar_chart
 from utils.json_handler import make_get_request
 from utils.report_context import Names, farm_and_parcel, geolocator, irrigation_system_text, load_parcel, ref_id
 from utils.report_style import (
-    CONTENT_WIDTH, DASH, LEFT, LocalTime, ReportPDF, amount, day, field_total, hectares_text, number, per_hectare,
-    period_text, plain, span, unit_text,
+    CONTENT_WIDTH, DASH, LEFT, LocalTime, ReportPDF, amount, day, duration_text, field_total, hectares_text, number,
+    per_hectare, period_text, plain, span, unit_text,
 )
 
 logging.basicConfig(level=logging.INFO)
@@ -69,6 +69,13 @@ def _water_m3(value, unit, hectares) -> tuple[Optional[float], Optional[float]]:
     if text == "mm":
         return value * 10, value * 10 * hectares if hectares else None
     return None, None
+
+
+def _seconds_irrigated(op) -> Optional[float]:
+    """Seconds from an irrigation's start to its end; None without both, or when the end isn't after the start."""
+    if not op.hasStartDatetime or not op.hasEndDatetime or op.hasEndDatetime <= op.hasStartDatetime:
+        return None
+    return (op.hasEndDatetime - op.hasStartDatetime).total_seconds()
 
 
 def _parcel_area_ha(names: Names, ref) -> float:
@@ -155,8 +162,12 @@ def _single_record_tiles(r: _OperationsReport) -> list:
     op = r.operations[0]
     value = op.hasAppliedAmount.numericValue if op.hasAppliedAmount else None
     unit = op.hasAppliedAmount.unit if op.hasAppliedAmount else None
-    tiles.append(("Date", day(r.start_of(op)), span(r.start_of(op), r.clock_for(op)(op.hasEndDatetime), with_times=True)
-                  .split("\n")[-1] if op.hasEndDatetime else ""))
+    times = (span(r.start_of(op), r.clock_for(op)(op.hasEndDatetime), with_times=True).split("\n")[-1]
+             if op.hasEndDatetime else "")
+    if r.kind == "irrigation" and _seconds_irrigated(op) is not None:
+        took = duration_text(_seconds_irrigated(op))
+        times = f"{times} · {took}" if ":" in times else took  # an irrigation over several days shows no clock times
+    tiles.append(("Date", day(r.start_of(op)), times))
     if r.kind == "irrigation":
         per_ha, whole = _water_m3(value, unit, r.area_for(op))
         tiles.append(("Water", f"{number(per_ha / 10)} mm" if per_ha is not None else amount(value, unit),
@@ -197,7 +208,13 @@ def _irrigation_tiles(r: _OperationsReport) -> tuple[list, list]:
     if whole:
         tiles.append(("Water applied", f"{number(sum(whole))} m³",
                       f"{number(sum(per_ha) / 10)} mm over the field" if per_ha and r.one_parcel else "all parcels"))
-    if per_ha and r.one_parcel:
+    # The hours irrigated, from the records' start and end; the average per irrigation is in the Totals table.
+    durations = [s for s in map(_seconds_irrigated, r.done) if s is not None]
+    if durations:
+        tiles.append(("Time irrigated", duration_text(sum(durations)),
+                      f"average {duration_text(sum(durations) / len(durations))}" if len(durations) == len(r.done)
+                      else f"{len(durations)} of {len(r.done)} with an end time"))
+    elif per_ha and r.one_parcel:
         tiles.append(("Per irrigation", f"{number(sum(per_ha) / len(per_ha) / 10)} mm",
                       f"average, {number(sum(per_ha) / len(per_ha))} m³/ha"))
     return tiles, _water_chart_points(r, totals)
@@ -266,6 +283,8 @@ def _record_row(r: _OperationsReport, op) -> list:
     unit = op.hasAppliedAmount.unit if op.hasAppliedAmount else None
     ha = r.area_for(op)
     when = span(r.start_of(op), r.clock_for(op)(op.hasEndDatetime), with_times=True)
+    if r.kind == "irrigation" and _seconds_irrigated(op) is not None:
+        when += f"\n{duration_text(_seconds_irrigated(op))}"
     if op.hasStartDatetime and op.hasStartDatetime > r.now:
         when += "\nPlanned"
     notes = "\n".join(p for p in (plain(op.title), plain(op.details)) if p) or DASH
