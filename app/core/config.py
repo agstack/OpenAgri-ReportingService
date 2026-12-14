@@ -64,7 +64,9 @@ class Settings(BaseSettings):
     REPORTING_OSM_TILE_URL: str = "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
     # OSM tile usage policy requires a descriptive User-Agent identifying the
     # application (https://operations.osmfoundation.org/policies/tiles/).
-    REPORTING_OSM_USER_AGENT: str = "OpenAgri-ReportingService/1.0 (+https://github.com/openagri-eu)"
+    REPORTING_OSM_USER_AGENT: str = (
+        "OpenAgri-ReportingService/1.0 (+https://github.com/agstack/OpenAgri-ReportingService)"
+    )
 
     PDF_DIRECTORY: str = "user_reports/"
 
