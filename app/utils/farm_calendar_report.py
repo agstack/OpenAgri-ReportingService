@@ -53,6 +53,22 @@ class FarmCalendarData:
             ) from e
 
 
+def uploaded_compost_records(graph):
+    """The observations and nested operations of the compost operations in an uploaded file.
+
+    (observations, materials), each a flat list. An operation without hasMeasurement or hasNestedOperation,
+    or with null there, contributes none. Observations of the older shape, wrapped in hasMember, are unwrapped.
+    """
+    obs = list(itertools.chain.from_iterable(x.get("hasMeasurement") or [] for x in graph))
+    materials = list(itertools.chain.from_iterable(x.get("hasNestedOperation") or [] for x in graph))
+    try:
+        obs = list(itertools.chain.from_iterable(o["hasMember"] for o in obs))
+    except (KeyError, TypeError):
+        # The newer shape: the observations themselves, not wrapped in hasMember.
+        logger.info("Data is new format type, proceed as normal.")
+    return obs, materials
+
+
 def _pile_name(operation) -> str:
     ref = (operation.isOperatedOn or {}).get("@id") if operation and operation.isOperatedOn else None
     return ref.split(":")[-1] if ref else ""
@@ -142,7 +158,7 @@ def _compost_report(calendar_data: FarmCalendarData, token, parcel_id) -> _Compo
 
     nested = calendar_data.materials
     added = sorted([m for m in nested if m.type == "AddRawMaterialOperation"], key=lambda r: when_of(r) or now)
-    turned = [m for m in nested if m.type == "CompostTurningOperation"]
+    turned = sorted([m for m in nested if m.type == "CompostTurningOperation"], key=lambda r: when_of(r) or now)
     watered = [m for m in nested if m.type == "IrrigationOperation"]
     work = sorted(turned + watered, key=lambda r: when_of(r) or now)
     measured = sorted(calendar_data.observations, key=lambda r: when_of(r) or now)
@@ -551,22 +567,7 @@ def process_farm_calendar_data(
             dt = json.loads(data)
             if dt:
                 farm_act = dt.get("@graph", [])
-                obs = [x.get("hasMeasurement") for x in farm_act]
-                materials = [x.get("hasNestedOperation") for x in farm_act]
-
-                obs = list(itertools.chain.from_iterable(obs)) if obs else []
-                materials = (
-                    list(itertools.chain.from_iterable(materials)) if obs else []
-                )
-
-                try:
-                    obs = [o["hasMember"] for o in obs]
-                    obs = list(itertools.chain.from_iterable(obs)) if obs else []
-                except (KeyError, TypeError):
-                    # If this occurs it means we use new data type (not old)
-                    # if Except is not enter data used is using old format (old JSONLD example)
-                    # This way it is backward compatible (logger.info should stay, because it is not error)
-                    logger.info("Data is new format type, proceed as normal.")
+                obs, materials = uploaded_compost_records(farm_act)
 
                 calendar_data = FarmCalendarData(
                     activity_type_info=calendar_activity_type,

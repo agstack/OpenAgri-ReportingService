@@ -1,8 +1,10 @@
 """Farm Calendar's compost operations, their nested records and observations, as the reports read them."""
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from typing import List, Optional
 from datetime import datetime
+
+from schemas.generic import utc_if_naive
 
 
 class QuantityValue(BaseModel):
@@ -54,24 +56,29 @@ class CropObservation(BaseModel):
     isMeasuredIn: Optional[str] = None
     observedProperty: Optional[str] = None
 
+    _times = field_validator("hasStartDatetime", "hasEndDatetime", "phenomenonTime")(utc_if_naive)
+
 class Operation(BaseModel):
-    """Model for farm operations."""
+    """Model for farm operations. Read like the other reports' records: a missing or empty title, details,
+    measurement list or nested-operation list is fine."""
 
     type: str = Field(alias="@type")
     id: str = Field(alias="@id")
     activityType: Optional[dict] = {}
-    title: str = ""
-    details: str = ""
+    title: Optional[str] = ""
+    details: Optional[str] = ""
     hasStartDatetime: Optional[datetime] = None
     hasEndDatetime: Optional[datetime] = None
     responsibleAgent: Optional[str] = ""
     usesAgriculturalMachinery: List[dict] = []
     isOperatedOn: Optional[dict] = None
     operatedOn: Optional[dict] = {}
-    hasMeasurement: list[dict] = None
-    hasNestedOperation: list[dict] = None
+    hasMeasurement: Optional[list[dict]] = []
+    hasNestedOperation: Optional[list[dict]] = []
     usesIrrigationSystem: Optional[str] = None
     hasAgriParcel: Optional[dict] = None
+
+    _times = field_validator("hasStartDatetime", "hasEndDatetime")(utc_if_naive)
 
 
 class AddRawMaterialOperation(Operation):

@@ -200,6 +200,45 @@ class TestReportLayouts(TestCase):
         with patch.object(fcr, "load_parcel", lambda *a, **k: _parcel_context()):
             assert self._save(fcr.create_farm_calendar_pdf(data, "t", "p1")) >= 1
 
+    def test_compost_report_reads_a_sparse_upload_with_naive_times(self):
+        from utils import farm_calendar_report as fcr
+
+        graph = [{"@type": "CompostOperation", "@id": "urn:farmcalendar:CompostOperation:c1", "title": "Pile",
+                  "details": None, "hasStartDatetime": "2026-01-14T06:30:00", "hasEndDatetime": "2026-06-30T06:30:00",
+                  "isOperatedOn": {"@id": "urn:farmcalendar:CompostPile:Pile A"},
+                  "hasNestedOperation": [
+                      {"@type": "CompostTurningOperation", "@id": "urn:x:t2", "title": "Second turning",
+                       "hasStartDatetime": "2026-03-02T06:30:00"},
+                      {"@type": "CompostTurningOperation", "@id": "urn:x:t1", "title": "First turning",
+                       "hasStartDatetime": "2026-02-02T06:30:00"}]},
+                 {"@type": "CompostOperation", "@id": "urn:farmcalendar:CompostOperation:c2", "title": "Bare pile",
+                  "hasStartDatetime": "2026-01-14T06:30:00Z", "hasMeasurement": None}]
+        obs, materials = fcr.uploaded_compost_records(graph)
+        assert obs == [] and [m["@id"] for m in materials] == ["urn:x:t2", "urn:x:t1"]
+        data = fcr.FarmCalendarData(activity_type_info=None, observations=obs, farm_activities=graph, materials=materials)
+        assert data.operations[0].details is None
+        assert data.operations[0].hasStartDatetime.tzinfo is not None  # naive times are read as UTC
+        assert data.operations[0].hasMeasurement == [] and data.operations[1].hasMeasurement is None
+        with patch.object(fcr, "load_parcel", lambda *a, **k: _parcel_context()):
+            report = fcr._compost_report(data, "t", "p1") if hasattr(fcr, "_compost_report") else None
+            assert self._save(fcr.create_farm_calendar_pdf(data, "t", "p1")) >= 1
+        if report is not None:
+            assert [t.id for t in report.turned] == ["urn:x:t1", "urn:x:t2"]
+
+    def test_naive_times_in_uploaded_records_are_read_as_utc(self):
+        from datetime import timezone
+        from schemas.animals import AnimalActivity
+        from schemas.irrigation import IrrigationOperation
+
+        op = IrrigationOperation.model_validate({"@type": "IrrigationOperation", "@id": "urn:x:i1",
+                                                 "hasStartDatetime": "2026-05-02T10:00:00",
+                                                 "hasAppliedAmount": {"unit": "mm", "numericValue": 10}})
+        assert op.hasStartDatetime.tzinfo == timezone.utc
+        milk = AnimalActivity.model_validate({"@type": "AnimalLactatingActivity", "@id": "urn:x:m1",
+                                              "hasStartDatetime": "2026-09-05T05:00:00", "hasEndDatetime": "2026-09-05T06:00:00+02:00"})
+        assert milk.hasStartDatetime.tzinfo == timezone.utc
+        assert milk.hasEndDatetime.utcoffset().total_seconds() == 7200  # a zone that was sent is kept
+
     def test_animal_report_reads_milk_values_sent_as_numbers(self):
         from schemas.animals import Animal, AnimalActivity
         from utils import animals_report as anr

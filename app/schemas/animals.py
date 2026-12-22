@@ -2,7 +2,9 @@
 
 from datetime import datetime
 from typing import List, Optional, Union
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+from schemas.generic import utc_if_naive
 
 
 class AnimalGroup(BaseModel):
@@ -33,6 +35,8 @@ class Animal(BaseModel):
     dateCreated: Optional[datetime] = None
     dateModified: Optional[datetime] = None
 
+
+    _times = field_validator("birthdate", "invalidatedAtTime", "dateCreated", "dateModified")(utc_if_naive)
 
 class MilkValue(BaseModel):
     """A milk recording value. Farm Calendar sends these as numbers (e.g. 30.1), observations' results as text."""
@@ -73,3 +77,5 @@ class AnimalActivity(BaseModel):
     hasFat: Optional[MilkValue] = None
     hasProtein: Optional[MilkValue] = None
     hasDryMatter: Optional[MilkValue] = None
+
+    _times = field_validator("hasStartDatetime", "hasEndDatetime")(utc_if_naive)

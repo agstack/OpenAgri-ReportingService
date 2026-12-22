@@ -3,7 +3,9 @@
 from datetime import datetime
 from typing import List, Optional, Union
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+from schemas.generic import utc_if_naive
 
 
 class QuantityValue(BaseModel):
@@ -24,6 +26,8 @@ class GenericModel(BaseModel):
     responsibleAgent: Optional[str] = None
     usesAgriculturalMachinery: List[dict] = []
     hasAppliedAmount: QuantityValue
+
+    _times = field_validator("hasStartDatetime", "hasEndDatetime")(utc_if_naive)
 
 class IrrigationOperation(GenericModel):
     """Model for irrigation operations."""
