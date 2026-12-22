@@ -221,6 +221,24 @@ def per_hectare(unit: Optional[str]) -> bool:
     return bool(unit) and bool(re.search(r"/\s*(ha|hectares?)$", str(unit).strip(), flags=re.IGNORECASE))
 
 
+def water_m3(value, unit, hectares) -> tuple[Optional[float], Optional[float]]:
+    """(m³ per hectare, m³ on the whole field) for an irrigation amount, as far as the units allow.
+
+    The irrigation report and the field notebook both total water with this, so a season recorded in mm counts
+    the same in both.
+    """
+    if value is None or not unit:
+        return None, None
+    text = unit_text(unit)
+    if text == "m³/ha":
+        return value, value * hectares if hectares else None
+    if text == "m³":
+        return (value / hectares if hectares else None), value
+    if text == "mm":
+        return value * 10, value * 10 * hectares if hectares else None
+    return None, None
+
+
 def field_total(value, unit: Optional[str], hectares: Optional[float]) -> Optional[str]:
     """A per-hectare amount over the whole field: 3 l/ha on 4.32 ha -> '13 l'. None when it doesn't apply."""
     if value is None or not hectares or not per_hectare(unit):

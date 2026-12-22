@@ -46,11 +46,18 @@ class TestReportFormats(TestCase):
         assert number(None) == "—"
 
     def test_per_hectare_amounts_get_a_field_total(self):
-        from utils.report_style import field_total, unit_text, per_hectare
+        from utils.report_style import field_total, unit_text, per_hectare, water_m3
 
         assert field_total(3, "l/ha", 4.318) == "13 l"
         assert field_total(250, "m3/hectare", 4.105) == "1,026 m³"
         assert field_total(6, "m3", 4.1) is None
+        # One rule for irrigation water in the irrigation report and the field notebook: 25 mm on 4.3179 ha.
+        per_ha, whole = water_m3(25, "mm", 4.3179)
+        assert (per_ha, round(whole, 3)) == (250, 1079.475)
+        assert round(water_m3(250, "m³/ha", 4.3179)[1], 3) == 1079.475
+        per_ha, whole = water_m3(1079.475, "m³", 4.3179)
+        assert (round(per_ha, 6), whole) == (250, 1079.475)
+        assert water_m3(3, "l/ha", 4.3179) == (None, None)
         assert unit_text("m3/hectare") == "m³/ha"
         assert per_hectare("kg/ha") and not per_hectare("kg")
 

@@ -18,7 +18,7 @@ from utils.json_handler import make_get_request
 from utils.report_context import Names, farm_and_parcel, geolocator, irrigation_system_text, load_parcel, ref_id
 from utils.report_style import (
     CONTENT_WIDTH, DASH, LEFT, LocalTime, ReportPDF, amount, day, duration_text, field_total, hectares_text, number,
-    per_hectare, period_text, plain, span, unit_text,
+    per_hectare, period_text, plain, span, unit_text, water_m3,
 )
 
 logging.basicConfig(level=logging.INFO)
@@ -55,20 +55,6 @@ def parse_operations(
             status_code=400,
             detail=f"Reporting service failed during PDF generation. File is not correct JSON. {e}",
         ) from e
-
-
-def _water_m3(value, unit, hectares) -> tuple[Optional[float], Optional[float]]:
-    """(m³ per hectare, m³ on the whole field) for an irrigation amount, as far as the units allow."""
-    if value is None or not unit:
-        return None, None
-    text = unit_text(unit)
-    if text == "m³/ha":
-        return value, value * hectares if hectares else None
-    if text == "m³":
-        return (value / hectares if hectares else None), value
-    if text == "mm":
-        return value * 10, value * 10 * hectares if hectares else None
-    return None, None
 
 
 def _seconds_irrigated(op) -> Optional[float]:
@@ -169,7 +155,7 @@ def _single_record_tiles(r: _OperationsReport) -> list:
         times = f"{times} · {took}" if ":" in times else took  # an irrigation over several days shows no clock times
     tiles.append(("Date", day(r.start_of(op)), times))
     if r.kind == "irrigation":
-        per_ha, whole = _water_m3(value, unit, r.area_for(op))
+        per_ha, whole = water_m3(value, unit, r.area_for(op))
         tiles.append(("Water", f"{number(per_ha / 10)} mm" if per_ha is not None else amount(value, unit),
                       f"{number(per_ha)} m³/ha" if per_ha is not None else ""))
         tiles.append(("Whole field", f"{number(whole)} m³" if whole is not None else DASH,
@@ -200,7 +186,7 @@ def _water_chart_points(r: _OperationsReport, totals: list) -> list:
 
 
 def _irrigation_tiles(r: _OperationsReport) -> tuple[list, list]:
-    totals = [_water_m3(op.hasAppliedAmount.numericValue, op.hasAppliedAmount.unit, r.area_for(op))
+    totals = [water_m3(op.hasAppliedAmount.numericValue, op.hasAppliedAmount.unit, r.area_for(op))
               for op in r.done if op.hasAppliedAmount]
     whole = [t for _, t in totals if t is not None]
     per_ha = [p for p, _ in totals if p is not None]
@@ -257,7 +243,7 @@ def _key_figures(pdf: ReportPDF, r: _OperationsReport) -> None:
 
 def _irrigation_cells(op, value, unit, ha: float, notes: str) -> list:
     water = f"**{amount(value, unit)}**"
-    per_ha, whole = _water_m3(value, unit, ha)
+    per_ha, whole = water_m3(value, unit, ha)
     if per_ha is not None and unit_text(unit) != "mm":
         water += f"\n{number(per_ha / 10)} mm"
     return [irrigation_system_text(op.usesIrrigationSystem), notes, water,
@@ -337,7 +323,7 @@ def _records(pdf: ReportPDF, r: _OperationsReport) -> None:
 
 
 def _water_totals(pdf: ReportPDF, r: _OperationsReport) -> None:
-    figures = [_water_m3(op.hasAppliedAmount.numericValue, op.hasAppliedAmount.unit, r.area_for(op))
+    figures = [water_m3(op.hasAppliedAmount.numericValue, op.hasAppliedAmount.unit, r.area_for(op))
                for op in r.done if op.hasAppliedAmount]
     per_ha = [p for p, _ in figures if p is not None]
     whole = [w for _, w in figures if w is not None]

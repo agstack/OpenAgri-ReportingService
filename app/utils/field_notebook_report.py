@@ -18,7 +18,7 @@ from utils.report_context import (
 )
 from utils.report_style import (
     DASH, MONTHS, LocalTime, ReportPDF, count, day, amount, as_datetime, day_long, field_total, hectares_text, number,
-    period_text, plain, span, unit_text,
+    period_text, plain, span, unit_text, water_m3,
 )
 
 logging.basicConfig(level=logging.INFO)
@@ -399,12 +399,16 @@ def _irrigation(pdf: ReportPDF, n: _NotebookContext) -> None:
         value = op.hasAppliedAmount.numericValue if op.hasAppliedAmount else None
         unit = op.hasAppliedAmount.unit if op.hasAppliedAmount else None
         dose = f"**{amount(value, unit)}**"
-        total = field_total(value, unit, ha)
-        if value is not None and unit_text(unit) == "m³/ha":
-            dose += f"\n{number(value / 10)} mm"
-            total_m3 += value * ha
-        elif value is not None and unit_text(unit) == "m³":
-            total_m3 += value
+        # The same conversions as the irrigation report (water_m3): mm and m³/ha are two ways of writing one
+        # depth, and the whole-field total is counted in m³ whichever unit was recorded.
+        per_ha, whole = water_m3(value, unit, ha)
+        if per_ha is not None and unit_text(unit) == "m³/ha":
+            dose += f"\n{number(per_ha / 10)} mm"
+        elif per_ha is not None and unit_text(unit) == "mm":
+            dose += f"\n{number(per_ha)} m³/ha"
+        total = f"{number(whole)} m³" if whole is not None and unit_text(unit) != "m³" else None
+        if whole is not None:
+            total_m3 += whole
         rows.append([_when_cell(n.start_of(op), clock(op.hasEndDatetime), n.now),
                      irrigation_system_text(op.usesIrrigationSystem),
                      "\n".join(p for p in (plain(op.title), plain(op.details)) if p) or DASH,
