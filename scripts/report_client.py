@@ -17,9 +17,8 @@ RETRY_DELAY_SECONDS = 3
 
 # python report_client.py --type animal --token "your-long-auth-token-here" --file "path/to/animal_data.json"
 # python report_client.py --type irrigation --token "your-long-auth-token-here" --file "data/irrigation_payload.json"
-# python report_client.py --type pesticides --token "your-long-auth-token-here" --file "path/to/pesticides_data.json"
-# python report_client.py --type fertilization --token "your-long-auth-token-here" \
-#     --file "path/to/fertilization_data.json"
+# python report_client.py --type pesticides --token "your-long-auth-token-here" --file "path/to/your_pesticides.json"
+# python report_client.py --type fertilization --token "your-long-auth-token-here" --file "path/to/your_fertilization.json"
 # python report_client.py --type compost --token "your-long-auth-token-here" --file "compost.json" --url "http://localhost:5000"
 # standalone-observation does NOT require a token (auth is disabled for that endpoint):
 # python report_client.py --type standalone-observation \

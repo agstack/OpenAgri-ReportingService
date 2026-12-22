@@ -9,7 +9,7 @@ from typing import List, Union
 from fastapi import HTTPException
 
 from core import settings
-from utils import decode_dates_filters, notify_stress_test_callback
+from utils import decode_dates_filters
 from schemas.animals import *
 import datetime as dt
 from utils.generate_aggregation_data import line_chart
@@ -19,8 +19,6 @@ from utils.report_style import (
     CONTENT_WIDTH, DASH, LEFT, LocalTime, ReportPDF, count, day, day_long, number, period_text, plain, span, unit_text,
 )
 
-
-logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 
@@ -574,4 +572,3 @@ def process_animal_data(
     pdf_dir = f"{settings.PDF_DIRECTORY}{pdf_file_name}"
     os.makedirs(os.path.dirname(f"{pdf_dir}.pdf"), exist_ok=True)
     anima_pdf.output(f"{pdf_dir}.pdf")
-    notify_stress_test_callback(pdf_file_name)

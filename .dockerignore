@@ -1,0 +1,15 @@
+# Kept out of the image (COPY . copies everything else)
+.git
+.github
+.venv
+.env
+.idea
+**/__pycache__
+*.pyc
+*.md
+LICENSE
+img.png
+ruff.toml
+.pre-commit-config.yaml
+requirements-dev.txt
+scripts/

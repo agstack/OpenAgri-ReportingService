@@ -11,7 +11,6 @@ from schemas import Message, UserCreate, UserMe
 from crud import user
 from core import settings
 
-logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 router = APIRouter()

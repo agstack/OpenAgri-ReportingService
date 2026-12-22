@@ -56,11 +56,6 @@ class Settings(BaseSettings):
         "end_cultivation": "/EndCultivationActivities/",
     }
 
-    REPORTING_FORECASTING_BASE_URL: str = ""
-    REPORTING_FORECASTING_URLS: dict = {
-        "pest_risk": "/PestRisk/",
-    }
-
     REPORTING_OSM_TILE_URL: str = "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
     # OSM tile usage policy requires a descriptive User-Agent identifying the
     # application (https://operations.osmfoundation.org/policies/tiles/).
@@ -69,9 +64,6 @@ class Settings(BaseSettings):
     )
 
     PDF_DIRECTORY: str = "user_reports/"
-
-    ENABLE_STRESS_TEST_NOTIFICATIONS: bool = False
-    STRESS_TEST_CALLBACK_URL: Optional[str] = None
 
     SQLALCHEMY_DATABASE_URI: Optional[str] = None
 

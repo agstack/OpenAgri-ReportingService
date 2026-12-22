@@ -8,8 +8,6 @@ from requests import RequestException
 from core.config import GATEKEEPER_TIMEOUT_SECONDS, settings
 from api.api_v1.endpoints import report
 
-
-logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 

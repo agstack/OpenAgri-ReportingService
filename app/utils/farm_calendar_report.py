@@ -16,7 +16,6 @@ from schemas.compost import *
 from utils import (
     decode_dates_filters,
     get_farm_operation_data,
-    notify_stress_test_callback,
 )
 from utils.generate_aggregation_data import line_chart
 from utils.json_handler import make_get_request
@@ -24,7 +23,6 @@ from utils.report_context import Names, farm_and_parcel, geolocator, load_parcel
 from utils.report_style import (
     BLANK, CONTENT_WIDTH, DASH, LEFT, LocalTime, ReportPDF, amount, count, day, day_long, plain, span, unit_text,
 )
-logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 
@@ -588,7 +586,6 @@ def process_farm_calendar_data(
         pdf_dir = f"{settings.PDF_DIRECTORY}{pdf_file_name}"
         os.makedirs(os.path.dirname(f"{pdf_dir}.pdf"), exist_ok=True)
         pdf.output(f"{pdf_dir}.pdf")
-        notify_stress_test_callback(pdf_file_name)
 
     except HTTPException:
         raise

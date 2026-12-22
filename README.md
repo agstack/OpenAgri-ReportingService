@@ -101,7 +101,6 @@ Settings come from environment variables (`app/core/config.py`); `.env.example` 
 | `REPORTING_USING_GATEKEEPER` | `True` | `True`: tokens are checked by Gatekeeper, the report endpoints are registered there at start-up and data is read from Farm Calendar through Gatekeeper's proxy. `False`: the service's own users (`/api/v1/user/register/`, `/api/v1/login/access-token/`); report data must then be uploaded as `data`, and the field notebook is not available. |
 | `REPORTING_GATEKEEPER_BASE_URL`, `REPORTING_GATEKEEPER_USERNAME`, `REPORTING_GATEKEEPER_PASSWORD` | `http://gatekeeper:8001/`, none, none | Gatekeeper address (ending in `/`) and the account the service registers its endpoints with. |
 | `REPORTING_BACKEND_CORS_ORIGINS` | `["*"]` | Allowed CORS origins (the example uses `["*"]`). |
-| `ENABLE_STRESS_TEST_NOTIFICATIONS`, `STRESS_TEST_CALLBACK_URL` | `False`, none | When both are set, the service POSTs `{"uuid": ..., "status": "ready"}` to the URL each time a PDF is ready. `compose.yaml` does not pass them to the container. |
 
 Settings with defaults that `.env.example` leaves out: `REPORTING_FARMCALENDAR_BASE_URL`
 (`api/proxy/farmcalendar/api/v1`, added to the Gatekeeper address), `REPORTING_OSM_TILE_URL` and

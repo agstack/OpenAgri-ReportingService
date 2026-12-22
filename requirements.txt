@@ -15,13 +15,10 @@ pydantic==2.14.4
 starlette==1.11.0
 geopy==2.5.0
 fpdf2==2.9.0
-PyLD==3.3.0
-geopandas==1.2.1
 shapely==2.2.0
 Pillow==13.0.0
 pytest==9.2.0
 pytest-dotenv==0.5.2
-pytest-order==1.5.0
 matplotlib==3.11.2
 tzdata==2026.6 # Time zones for local times in reports, also where the system has none
 

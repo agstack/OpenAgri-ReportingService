@@ -11,7 +11,7 @@ from fastapi import HTTPException
 from core import settings
 from schemas import IrrigationOperation, FertilizationOperation, CropProtectionOperation, QualityCertification
 from schemas.compost import CropObservation
-from utils import decode_dates_filters, notify_stress_test_callback
+from utils import decode_dates_filters
 from utils.json_handler import make_get_request
 from utils.report_context import (
     Names, ParcelContext, farm_and_parcel, fc_list, geolocator, irrigation_system_text, load_parcel,
@@ -21,7 +21,6 @@ from utils.report_style import (
     period_text, plain, span, unit_text, water_m3,
 )
 
-logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 
@@ -575,5 +574,3 @@ def process_field_notebook_data(
     pdf_dir = f"{settings.PDF_DIRECTORY}{pdf_file_name}"
     os.makedirs(os.path.dirname(f"{pdf_dir}.pdf"), exist_ok=True)
     pdf.output(f"{pdf_dir}.pdf")
-
-    notify_stress_test_callback(pdf_file_name)

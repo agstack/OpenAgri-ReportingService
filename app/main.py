@@ -1,5 +1,6 @@
 """The FastAPI application: registration with GateKeeper at start-up, CORS and the API routes."""
 
+import logging
 import os
 from contextlib import asynccontextmanager
 
@@ -8,6 +9,9 @@ from starlette.middleware.cors import CORSMiddleware
 from core.config import settings
 from api.api_v1.api import api_router
 from init_gatekeeper import register_apis_to_gatekeeper
+
+# The one logging set-up of the service (the modules only take their logger).
+logging.basicConfig(level=logging.INFO)
 
 
 @asynccontextmanager

@@ -70,7 +70,6 @@ class TestReportProcessing(TestCase):
 
         self.patch(animals_report, "make_get_request", fake_get)
         create_pdf = self.patch(animals_report, "create_pdf_from_animals")
-        self.patch(animals_report, "notify_stress_test_callback")
         self.patch(animals_report.os, "makedirs")
         animals_report.process_animal_data(token="t", pdf_file_name="u/r", **kwargs)
         return calls, create_pdf
