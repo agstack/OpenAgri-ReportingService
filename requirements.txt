@@ -12,7 +12,7 @@ argon2_cffi==25.1.0 # Backend for Argon encryption
 python-multipart==0.0.37 # For uploading files (.csv, .xlss ...)
 SQLAlchemy==2.1.10
 pydantic==2.14.4
-starlette==1.11.0
+starlette==1.11.2
 geopy==2.5.0
 fpdf2==2.9.0
 shapely==2.2.0
